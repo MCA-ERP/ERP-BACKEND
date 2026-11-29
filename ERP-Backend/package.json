@@ -5,7 +5,7 @@
   "main": "src/server.ts",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "tsc",
+    "build": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc",
     "start": "node dist/src/server.js",
     "dev:prod": "tsc && node -r dotenv/config dist/src/server.js dotenv_config_path=env/.env.prod",
     "start:prod": "node -r dotenv/config dist/src/server.js dotenv_config_path=env/.env.prod",
