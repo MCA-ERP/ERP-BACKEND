@@ -2,6 +2,8 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
+import { invalidate, onInvalidate } from "../../lib/cache-bus";
+import { TtlCache } from "../../lib/ttl-cache";
 
 const str = (max = 200) => z.string().trim().max(max);
 /** A web address, or a small image sent from the browser as a data address. */
@@ -126,14 +128,18 @@ export const SETTING_SCHEMAS: Record<string, z.ZodTypeAny> = {
 };
 
 const TTL_MS = 30_000;
-let cache: { at: number; values: Record<string, unknown> } | null = null;
+const cache = new TtlCache<Record<string, unknown>>();
+onInvalidate("settings", () => cache.clear());
 
 export async function getSettings(): Promise<Record<string, unknown>> {
-  if (cache && Date.now() - cache.at < TTL_MS) return cache.values;
-  const rows = check(await supabaseAdmin.from("platform_settings").select("key, value")) as { key: string; value: unknown }[];
-  const values = Object.fromEntries(rows.map((r) => [r.key, r.value]));
-  cache = { at: Date.now(), values };
-  return values;
+  return cache.get(
+    "all",
+    async () => {
+      const rows = check(await supabaseAdmin.from("platform_settings").select("key, value")) as { key: string; value: unknown }[];
+      return Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    },
+    () => TTL_MS
+  );
 }
 
 export async function getSetting<T>(key: string, fallback: T): Promise<T> {
@@ -157,6 +163,6 @@ export async function updateSettings(values: Record<string, unknown>, actorProfi
   }
 
   check(await supabaseAdmin.from("platform_settings").upsert(rows, { onConflict: "key" }).select("key"));
-  cache = null;
+  invalidate("settings");
   return getSettings();
 }

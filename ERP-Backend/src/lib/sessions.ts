@@ -1,15 +1,17 @@
 import { supabaseAdmin } from "../../db/client";
 import { getSetting } from "../modules/admin/settings.service";
+import { invalidate, onInvalidate } from "./cache-bus";
+import { TtlCache } from "./ttl-cache";
 
 export type SessionState = "ok" | "revoked" | "idle" | "untracked";
 
 interface Cached {
-  at: number;
   state: SessionState;
   lastSeen: number;
   school?: boolean;
 }
-const cache = new Map<string, Cached>();
+const cache = new TtlCache<Cached>();
+onInvalidate("session", (id) => (id ? cache.delete(id) : cache.clear()));
 const TTL_MS = 10_000;
 const TOUCH_EVERY_MS = 60_000;
 
@@ -28,15 +30,16 @@ export function sessionIdOf(token: string): string | null {
  * began) are allowed; recorded ones stop working when ended by an administrator or idle past the timeout.
  */
 export async function checkSession(sessionId: string): Promise<SessionState> {
+  const c = await cache.get(
+    sessionId,
+    async (): Promise<Cached> => {
+      const { data } = await supabaseAdmin.from("user_sessions").select("revoked_at, last_seen_at, user_profiles:user_profile_id(institution_id)").eq("session_id", sessionId).maybeSingle();
+      const owner = (data as unknown as { user_profiles?: { institution_id: string | null } | null } | null)?.user_profiles;
+      return { state: !data ? "untracked" : data.revoked_at ? "revoked" : "ok", lastSeen: data ? new Date(data.last_seen_at as string).getTime() : Date.now(), school: !!owner?.institution_id };
+    },
+    () => TTL_MS
+  );
   const now = Date.now();
-  let c = cache.get(sessionId);
-  if (!c || now - c.at > TTL_MS) {
-    const { data } = await supabaseAdmin.from("user_sessions").select("revoked_at, last_seen_at, user_profiles:user_profile_id(institution_id)").eq("session_id", sessionId).maybeSingle();
-    const owner = (data as unknown as { user_profiles?: { institution_id: string | null } | null } | null)?.user_profiles;
-    c = { at: now, state: !data ? "untracked" : data.revoked_at ? "revoked" : "ok", lastSeen: data ? new Date(data.last_seen_at as string).getTime() : now, school: !!owner?.institution_id };
-    cache.set(sessionId, c);
-    if (cache.size > 5000) for (const k of cache.keys()) { cache.delete(k); if (cache.size < 2500) break; }
-  }
   if (c.state !== "ok") return c.state;
 
   const portalMin = await getSetting<number>("security.session_timeout_minutes", 480);
@@ -53,13 +56,13 @@ export async function checkSession(sessionId: string): Promise<SessionState> {
 export async function recordSession(sessionId: string, profileId: string, ip: string | null, userAgent: string | null) {
   const res = await supabaseAdmin.from("user_sessions").upsert({ session_id: sessionId, user_profile_id: profileId, ip_address: ip, user_agent: userAgent?.slice(0, 300) ?? null }, { onConflict: "session_id" });
   if (res.error) console.error("Session not recorded:", res.error.message);
-  cache.delete(sessionId);
+  invalidate("session", sessionId);
 }
 
 /** Ends every other session of a person, keeping the one they just signed in with. */
 export async function endOtherSessions(profileId: string, keepSessionId: string): Promise<number> {
   const { data } = await supabaseAdmin.from("user_sessions").update({ revoked_at: new Date().toISOString(), revoked_by: profileId }).eq("user_profile_id", profileId).neq("session_id", keepSessionId).is("revoked_at", null).select("session_id");
-  for (const r of (data ?? []) as { session_id: string }[]) cache.delete(r.session_id);
+  for (const r of (data ?? []) as { session_id: string }[]) invalidate("session", r.session_id);
   return data?.length ?? 0;
 }
 
@@ -68,6 +71,6 @@ export async function endSessions(filter: { sessionId?: string; profileId?: stri
   if (filter.sessionId) q = q.eq("session_id", filter.sessionId);
   if (filter.profileId) q = q.eq("user_profile_id", filter.profileId);
   const { data } = await q.select("session_id");
-  for (const r of (data ?? []) as { session_id: string }[]) cache.delete(r.session_id);
+  for (const r of (data ?? []) as { session_id: string }[]) invalidate("session", r.session_id);
   return data?.length ?? 0;
 }

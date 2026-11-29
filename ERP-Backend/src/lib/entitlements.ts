@@ -1,5 +1,7 @@
 import { supabaseAdmin } from "../../db/client";
 import { check } from "./db";
+import { invalidate, onInvalidate } from "./cache-bus";
+import { TtlCache } from "./ttl-cache";
 
 export interface ModuleAccess {
   code: string;
@@ -96,21 +98,22 @@ export async function loadSchoolAccess(institutionId: string): Promise<SchoolAcc
 
 // ── short-lived cache for the per-request check ─────────────
 const TTL_MS = 60_000;
-const cache = new Map<string, { at: number; value: { status: string; modules: string[] } }>();
+const cache = new TtlCache<{ status: string; modules: string[] }>();
+onInvalidate("entitlements", (id) => (id ? cache.delete(id) : cache.clear()));
 
 /** Status and enabled module codes for a school (cached for a minute). */
 export async function getEntitlements(institutionId: string): Promise<{ status: string; modules: string[] }> {
-  const hit = cache.get(institutionId);
-  if (hit && Date.now() - hit.at < TTL_MS) return hit.value;
-
-  const access = await loadSchoolAccess(institutionId);
-  const value = { status: access.status, modules: access.modules.filter((m) => m.effective).map((m) => m.code) };
-  cache.set(institutionId, { at: Date.now(), value });
-  return value;
+  return cache.get(
+    institutionId,
+    async () => {
+      const access = await loadSchoolAccess(institutionId);
+      return { status: access.status, modules: access.modules.filter((m) => m.effective).map((m) => m.code) };
+    },
+    () => TTL_MS
+  );
 }
 
 /** Call after changing a school's status, plan, overrides, or any module/plan mapping. */
 export function clearEntitlementCache(institutionId?: string): void {
-  if (institutionId) cache.delete(institutionId);
-  else cache.clear();
+  invalidate("entitlements", institutionId);
 }

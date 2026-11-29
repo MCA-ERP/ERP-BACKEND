@@ -1,4 +1,6 @@
 import { supabaseAdmin } from "../../db/client";
+import { invalidate, onInvalidate } from "./cache-bus";
+import { TtlCache } from "./ttl-cache";
 
 /** Pages inside the admin portal's menus that a platform role can be kept out of. */
 export const PAGES: { key: string; area: string; label: string }[] = [
@@ -44,18 +46,21 @@ export function pageKeyFor(parts: string[]): string | null {
   return null;
 }
 
-const cache = new Map<string, { at: number; denied: Set<string> }>();
+const cache = new TtlCache<Set<string>>();
+onInvalidate("pages", () => cache.clear());
 const TTL_MS = 30_000;
 
 export async function deniedPages(roleId: string): Promise<Set<string>> {
-  const hit = cache.get(roleId);
-  if (hit && Date.now() - hit.at < TTL_MS) return hit.denied;
-  const { data } = await supabaseAdmin.from("role_page_denials").select("page_key").eq("role_id", roleId);
-  const denied = new Set(((data ?? []) as { page_key: string }[]).map((r) => r.page_key));
-  cache.set(roleId, { at: Date.now(), denied });
-  return denied;
+  return cache.get(
+    roleId,
+    async () => {
+      const { data } = await supabaseAdmin.from("role_page_denials").select("page_key").eq("role_id", roleId);
+      return new Set(((data ?? []) as { page_key: string }[]).map((r) => r.page_key));
+    },
+    () => TTL_MS
+  );
 }
 
 export function clearPageCache(): void {
-  cache.clear();
+  invalidate("pages");
 }

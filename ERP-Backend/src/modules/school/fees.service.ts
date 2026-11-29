@@ -2,7 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent } from "./student-mgmt.service";
 
 /** School fees: setup, structure, student plans, concessions, dues and collection. */
 const uid = z.string().uuid();
@@ -218,7 +218,7 @@ async function groupOfStudent(inst: string, studentId: string, gradeName: string
   return (check(g) as { id: string; classes: string }[]).find((x) => inGroup(gradeName, x.classes, gr))?.id ?? null;
 }
 async function planOf(inst: string, studentId: string) {
-  const kid = (await roster(inst)).items.find((r) => r.id === studentId);
+  const kid = await rosterStudent(inst, studentId);
   if (!kid) throw new HttpError(404, "Student not found.");
   const p = check(await supabaseAdmin.from("student_fee_plans").select("group_id, transport_id, hostel_id, concession_pct, concession_amount").eq("student_id", studentId).maybeSingle()) as { group_id: string | null; transport_id: string | null; hostel_id: string | null; concession_pct: number; concession_amount: number } | null;
   const group_id = await groupOfStudent(inst, studentId, kid.class_name, p?.group_id);
@@ -306,8 +306,7 @@ export async function collect(inst: string, input: unknown, actor?: string) {
 export async function receipt(inst: string, id: string) {
   const p = check(await supabaseAdmin.from("fee_payments").select("id, receipt_no, student_id, mode, reference, concession, total, paid_on, collected_at, status, cancel_reason").eq("id", id).eq("institution_id", inst).maybeSingle()) as { cancel_reason: string | null; id: string; receipt_no: string; student_id: string; mode: string; reference: string | null; concession: number; total: number; paid_on: string; collected_at: string; status: string } | null;
   if (!p) throw new HttpError(404, "Receipt not found.");
-  const [ls, ro, sc] = await Promise.all([supabaseAdmin.from("fee_payment_lines").select("label, amount").eq("payment_id", id), roster(inst), supabaseAdmin.from("institutions").select("name, address").eq("id", inst).maybeSingle()]);
-  const k = ro.items.find((r) => r.id === p.student_id);
+  const [ls, k, sc] = await Promise.all([supabaseAdmin.from("fee_payment_lines").select("label, amount").eq("payment_id", id), rosterStudent(inst, p.student_id), supabaseAdmin.from("institutions").select("name, address").eq("id", inst).maybeSingle()]);
   return { ...p, school: (sc.data as { name: string } | null)?.name ?? "", address: (sc.data as { address: string | null } | null)?.address ?? "", student: k?.name ?? "", class_label: k?.class_label ?? "", registration_no: k?.registration_no ?? "", lines: check(ls) as { label: string; amount: number }[] };
 }
 export async function payments(inst: string, collectedAt?: string) {
@@ -323,14 +322,22 @@ export async function payments(inst: string, collectedAt?: string) {
 
 // ═════════════ concessions ═════════════
 export async function concessions(inst: string) {
-  const [rows, ro] = await Promise.all([supabaseAdmin.from("fee_concessions").select("id, code, student_id, ctype, reason, amount, requested_on, status, source").eq("institution_id", inst).order("requested_on", { ascending: false }).order("code", { ascending: false }), roster(inst)]);
+  const [rows, ro] = await Promise.all([supabaseAdmin.from("fee_concessions").select("*").eq("institution_id", inst).order("requested_on", { ascending: false }).order("code", { ascending: false }), roster(inst)]);
   const k = new Map(ro.items.map((r) => [r.id, r]));
-  return { students: ro.items.filter((r) => r.status === "Enrolled").map((r) => ({ id: r.id, name: r.name, class_label: r.class_label })), items: (check(rows) as { id: string; code: string; student_id: string; ctype: string; reason: string; amount: number; requested_on: string; status: string; source: string }[]).map((x) => ({ ...x, student: k.get(x.student_id)?.name ?? "", class_label: k.get(x.student_id)?.class_label ?? "" })) };
+  return { students: ro.items.filter((r) => r.status === "Enrolled").map((r) => ({ id: r.id, name: r.name, class_label: r.class_label })), items: (check(rows) as { id: string; code: string; student_id: string; ctype: string; reason: string; amount: number; requested_on: string; status: string; source: string; attachment_name?: string | null }[]).map((x) => ({ id: x.id, code: x.code, student_id: x.student_id, ctype: x.ctype, reason: x.reason, amount: x.amount, requested_on: x.requested_on, status: x.status, source: x.source, document: x.attachment_name ?? "", student: k.get(x.student_id)?.name ?? "", class_label: k.get(x.student_id)?.class_label ?? "" })) };
+}
+/** A short-lived link to the proof a parent attached to a request of this school. */
+export async function concessionDocument(inst: string, id: string) {
+  const r = check(await supabaseAdmin.from("fee_concessions").select("attachment_path").eq("id", id).eq("institution_id", inst).maybeSingle()) as { attachment_path: string | null } | null;
+  if (!r?.attachment_path) throw new HttpError(404, "No document is attached.");
+  const link = await supabaseAdmin.storage.from("concession-docs").createSignedUrl(r.attachment_path, 120);
+  if (link.error || !link.data) throw new HttpError(502, "Could not open the document.");
+  return { url: link.data.signedUrl };
 }
 export async function addConcession(inst: string, input: unknown) {
   const i = z.object({ student_id: uid, ctype: z.enum(["Scholarship", "Sibling", "Staff ward", "Financial aid", "Discount", "Fee waiver", "Other"]), reason: z.string().trim().max(200).optional(), amount: z.number().int().min(1).max(10_000_000), source: z.enum(["Office", "Parent"]).optional(), type_name: z.string().trim().max(60).optional() }).strict().parse(input);
   if (i.type_name && !(check(await supabaseAdmin.from("fee_concession_types").select("id").eq("institution_id", inst).eq("name", i.type_name).limit(1)) as unknown[]).length) throw new HttpError(400, "Choose one of the school's concession types.");
-  if (!(await roster(inst)).items.some((r) => r.id === i.student_id)) throw new HttpError(404, "Student not found.");
+  if (!(await rosterStudent(inst, i.student_id))) throw new HttpError(404, "Student not found.");
   return check(await supabaseAdmin.from("fee_concessions").insert({ institution_id: inst, student_id: i.student_id, ctype: i.ctype, reason: i.reason ?? "", amount: i.amount, type_name: i.type_name ?? null, source: i.source ?? "Office", requested_on: today(), status: i.source === "Parent" ? "Under review" : "Pending" }).select("id, code").single());
 }
 export async function decideConcession(inst: string, id: string, input: unknown) {

@@ -2,12 +2,13 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { dateSheet, hallTickets } from "../school/exam.service";
+import { dateSheet, hallTickets, seatingPlan } from "../school/exam.service";
 import { AREAS } from "../school/marks.service";
 import { card } from "../school/results.service";
 import { DOMAINS } from "../teacher/teacher-exams.service";
 import { one } from "../teacher/teacher.service";
 import { childOf, hhmm, today, type Child } from "./parent-core";
+import { attendanceCompare } from "./parent-more.service";
 
 /** What the teachers and the exam office record about one child, read only: results, exams, syllabus, timetable,
  *  competitive preparation, attendance, homework and online learning. Nothing unpublished is shown. */
@@ -69,8 +70,8 @@ export async function records(inst: string, me: string, studentId: unknown, tab:
     return { terms, items: rows.length ? AREAS.map(([area, about]) => ({ area, about, grades: Object.fromEntries(rows.filter((r) => r.area === area).map((r) => [r.term, r.grade])) })) : [] };
   }
   if (tab === "holistic") {
-    const rows = (check(await supabaseAdmin.from("holistic_cards").select("term, domains, comment, updated_at").eq("institution_id", inst).eq("student_id", child.id).order("term")) ?? []) as { term: string; domains: Record<string, string>; comment: string; updated_at: string }[];
-    return { domains: DOMAINS, items: rows };
+    const rows = (check(await supabaseAdmin.from("holistic_cards").select("*").eq("institution_id", inst).eq("student_id", child.id).order("term")) ?? []) as { term: string; domains: Record<string, string>; comment: string; updated_at: string; student_reflection?: string; parent_note?: string }[];
+    return { domains: DOMAINS, student: { name: child.name, first_name: child.first_name, class_label: child.class_label }, items: rows.map((r) => ({ term: r.term, domains: r.domains, comment: r.comment, reflection: r.student_reflection ?? "", note: r.parent_note ?? "", can_write: r.parent_note !== undefined })) };
   }
   if (tab === "schedule" || tab === "seat") {
     const exams = await upcomingExams(inst, child);
@@ -83,9 +84,18 @@ export async function records(inst: string, me: string, studentId: unknown, tab:
       const items = P.map((p) => { const subject = one(p.subjects)?.name ?? ""; const s = sheet.items.find((x) => x.date === p.paper_date && x.subject === subject) as { day?: string; syllabus?: string; reporting?: string } | undefined; return { date: p.paper_date, day: new Date(`${p.paper_date}T00:00:00Z`).toLocaleDateString("en-IN", { weekday: "long", timeZone: "UTC" }), subject, starts: hhmm(p.starts), ends: hhmm(p.ends), max_marks: exam.max_marks, syllabus: s?.syllabus ?? "", reporting: s?.reporting ?? "" }; });
       return { exams: list, exam: { id: exam.id, name: exam.name }, items };
     }
-    const t = await hallTickets(inst, exam.id, child.id);
+    const row = check(await supabaseAdmin.from("exams").select("classes").eq("institution_id", inst).eq("id", exam.id).maybeSingle()) as { classes: string } | null;
+    const [plan, t] = await Promise.all([seatingPlan(inst, { classes: row?.classes ?? "" }), hallTickets(inst, exam.id, child.id)]);
     const mine = t.items.find((x) => x.student_id === child.id);
-    return { exams: list, exam: { id: exam.id, name: exam.name }, school: t.school, items: mine ? mine.papers.map((p) => ({ ...p, hall: mine.hall })) : [], hall: mine?.hall ?? "" };
+    let seat: { room: string; bench: number; side: string; next_to: string } | null = null;
+    for (const r of plan.rooms) for (const bench of r.benches) {
+      const left = bench.left?.id === child.id;
+      if (!left && bench.right?.id !== child.id) continue;
+      const other = left ? bench.right : bench.left;
+      seat = { room: r.name, bench: bench.n, side: left ? "left" : "right", next_to: other ? `A student from Class ${other.label.replace(/^(\d+)/, "$1 ")}` : "No one" };
+    }
+    const items = mine && seat ? mine.papers.map((p) => ({ ...p, room: seat!.room, seat: `Bench ${seat!.bench}, ${seat!.side} side`, next_to: seat!.next_to })) : [];
+    return { exams: list, exam: { id: exam.id, name: exam.name }, code: [child.class_label.replace(/^Class\s*/i, "").replace(/\s+/g, ""), child.roll_no].filter(Boolean).join("-"), items };
   }
   throw new HttpError(404, "Unknown page.");
 }
@@ -105,7 +115,7 @@ async function upcomingExams(inst: string, child: Child) {
 // ═════════════ syllabus, timetable, competitive ═════════════
 export async function syllabus(inst: string, me: string, studentId?: unknown) {
   const { child } = await childOf(inst, me, studentId);
-  if (!child.grade_id) return { subjects: [], chapters: [] };
+  if (!child.grade_id) return { subjects: [], chapters: [], next_exam: null };
   const [ch, done] = await Promise.all([
     supabaseAdmin.from("curriculum_chapters").select("id, chapter, periods, planned_month, status, subjects:subject_id(name)").eq("institution_id", inst).eq("grade_id", child.grade_id).limit(3000),
     child.section_id ? supabaseAdmin.from("syllabus_progress").select("chapter_id, status, progress").eq("institution_id", inst).eq("section_id", child.section_id).limit(3000) : Promise.resolve({ data: [], error: null }),
@@ -117,7 +127,8 @@ export async function syllabus(inst: string, me: string, studentId?: unknown) {
     return { id: c.id, subject: one(c.subjects)?.name ?? "", chapter: c.chapter, periods: c.periods, month: c.planned_month ?? "", status, progress: status === "Completed" ? 100 : d?.progress ?? 0 };
   }).sort((a, b) => a.subject.localeCompare(b.subject) || a.chapter.localeCompare(b.chapter, undefined, { numeric: true }));
   const subjects = [...new Set(chapters.map((c) => c.subject))].map((name) => { const all = chapters.filter((c) => c.subject === name); const total = all.reduce((n, c) => n + c.periods, 0); return { name, chapters: all.length, completed: all.filter((c) => c.status === "Completed").length, pct: total ? Math.round(all.reduce((n, c) => n + (c.periods * c.progress) / 100, 0) / total * 100) : 0 }; });
-  return { subjects, chapters };
+  const exam = (await upcomingExams(inst, child))[0];
+  return { subjects, chapters, next_exam: exam ? { name: exam.name, starts_on: exam.starts_on } : null };
 }
 
 export async function timetable(inst: string, me: string, studentId?: unknown) {
@@ -150,7 +161,18 @@ export async function competitive(inst: string, me: string, studentId?: unknown)
   const programmes = ((check(mem) ?? []) as unknown as { programme_id: string; comp_programmes: Prog | Prog[] | null }[]).map((m) => ({ id: m.programme_id, p: one(m.comp_programmes) })).filter((m) => m.p?.institution_id === inst).map((m) => ({ id: m.id, name: m.p!.name, exams: m.p!.exams, schedule: m.p!.schedule || `${m.p!.sessions_per_week} sessions a week`, mentor: who(m.p!.mentor) }));
   type Test = { name: string; test_date: string; programme_id: string; institution_id: string };
   const tests = ((check(res) ?? []) as unknown as { test_id: string; score_pct: number; comp_tests: Test | Test[] | null }[]).map((r) => ({ r, t: one(r.comp_tests) })).filter((x) => x.t?.institution_id === inst).map(({ r, t }) => ({ id: r.test_id, name: t!.name, date: t!.test_date, programme: programmes.find((p) => p.id === t!.programme_id)?.name ?? "", score: Number(r.score_pct) })).sort((a, b) => b.date.localeCompare(a.date));
-  return { programmes, tests, registrations: (check(reg) ?? []) as { id: string; exam: string; exam_date: string; fee: number; status: string }[] };
+  const [mine, everyone, latest] = await Promise.all([
+    supabaseAdmin.from("comp_chapter_scores").select("chapter, accuracy, comp_tests:test_id!inner(institution_id)").eq("student_id", child.id).eq("comp_tests.institution_id", inst).limit(1000),
+    supabaseAdmin.from("comp_chapter_scores").select("chapter, accuracy, comp_tests:test_id!inner(institution_id)").eq("comp_tests.institution_id", inst).limit(20000),
+    tests[0] ? supabaseAdmin.from("comp_results").select("score_pct").eq("test_id", tests[0].id).limit(5000) : Promise.resolve({ data: [], error: null }),
+  ]);
+  const avg = (rows: { chapter: string; accuracy: number }[]) => { const m = new Map<string, number[]>(); for (const r of rows) m.set(r.chapter, [...(m.get(r.chapter) ?? []), r.accuracy]); return new Map([...m].map(([k, v]) => [k, Math.round(v.reduce((a, b) => a + b, 0) / v.length)])); };
+  const school = avg((check(everyone) ?? []) as { chapter: string; accuracy: number }[]);
+  const chapters = [...avg((check(mine) ?? []) as { chapter: string; accuracy: number }[])].map(([chapter, accuracy]) => ({ chapter, accuracy, school: school.get(chapter) ?? null })).sort((a, b) => a.chapter.localeCompare(b.chapter, undefined, { numeric: true }));
+  const scores = ((check(latest) ?? []) as { score_pct: number }[]).map((r) => Number(r.score_pct));
+  // only meaningful with a real group to compare with
+  const percentile = tests[0] && scores.length >= 5 ? Math.round((scores.filter((x) => x < tests[0].score).length / scores.length) * 1000) / 10 : null;
+  return { programmes, tests, chapters, percentile, registrations: (check(reg) ?? []) as { id: string; exam: string; exam_date: string; fee: number; status: string }[] };
 }
 
 // ═════════════ attendance ═════════════
@@ -174,7 +196,7 @@ export async function attendance(inst: string, me: string, studentId?: unknown) 
     attendanceData(inst, child),
     supabaseAdmin.from("student_leaves").select("id, code, leave_type, from_date, to_date, days, applied_on, status").eq("institution_id", inst).eq("student_id", child.id).order("applied_on", { ascending: false }).limit(100),
   ]);
-  return { ...a, leaves: (check(lv) ?? []) as { id: string; code: string; leave_type: string; from_date: string; to_date: string; days: number; applied_on: string; status: string }[] };
+  return { ...a, ...(await attendanceCompare(inst, child)), student: { first_name: child.first_name, class_label: child.class_label }, leaves: (check(lv) ?? []) as { id: string; code: string; leave_type: string; from_date: string; to_date: string; days: number; applied_on: string; status: string }[] };
 }
 
 // ═════════════ homework and assignments ═════════════

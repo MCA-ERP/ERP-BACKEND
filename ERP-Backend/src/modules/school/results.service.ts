@@ -5,7 +5,7 @@ import { HttpError } from "../../lib/http-error";
 import { getRules } from "./attendance.service";
 import { loadExam } from "./exam.service";
 import { AREAS, BANDS } from "./marks.service";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent } from "./student-mgmt.service";
 
 /** Marks verification, results, rank and analysis, and report cards. */
 const uid = z.string().uuid();
@@ -62,8 +62,8 @@ export async function decide(inst: string, input: unknown) {
 }
 
 // ═════════════ results ═════════════
-async function compute(inst: string, examId: string, pick: (r: Awaited<ReturnType<typeof roster>>["items"][number]) => boolean) {
-  const [{ exam, max }, ro, rules, subs] = await Promise.all([examMax(inst, examId), roster(inst), getRules(inst), supabaseAdmin.from("subjects").select("id, name").eq("institution_id", inst)]);
+async function compute(inst: string, examId: string, pick: (r: Awaited<ReturnType<typeof roster>>["items"][number]) => boolean, load: () => Promise<{ items: Awaited<ReturnType<typeof roster>>["items"] }> = () => roster(inst)) {
+  const [{ exam, max }, ro, rules, subs] = await Promise.all([examMax(inst, examId), load(), getRules(inst), supabaseAdmin.from("subjects").select("id, name").eq("institution_id", inst)]);
   const kids = ro.items.filter((r) => r.status === "Enrolled" && pick(r));
   const sn = new Map((check(subs) as { id: string; name: string }[]).map((s) => [s.id, s.name]));
   const rows = kids.length ? (check(await supabaseAdmin.from("exam_marks").select(COLS).eq("institution_id", inst).eq("exam_id", examId).eq("component", "Theory").eq("status", "Verified").in("student_id", kids.map((k) => k.id))) as unknown as Mark[]) : [];
@@ -147,11 +147,10 @@ export async function publishCards(inst: string, input: unknown, actor?: string)
   return { ok: true, notified: msgs.length };
 }
 export async function card(inst: string, examId: string, studentId: string) {
-  const ro = (await roster(inst)).items;
-  const k = ro.find((r) => r.id === studentId);
+  const k = await rosterStudent(inst, studentId);
   if (!k) throw new HttpError(404, "Student not found.");
   const [r, school, yr, att, co] = await Promise.all([
-    compute(inst, examId, (x) => x.id === studentId),
+    compute(inst, examId, (x) => x.id === studentId, async () => ({ items: [k] })),
     supabaseAdmin.from("institutions").select("name").eq("id", inst).maybeSingle(),
     supabaseAdmin.from("academic_years").select("name, start_date").eq("institution_id", inst).eq("is_current", true).maybeSingle(),
     supabaseAdmin.from("attendance_records").select("status").eq("student_id", studentId).limit(5000),

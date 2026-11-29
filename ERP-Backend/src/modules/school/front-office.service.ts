@@ -103,7 +103,24 @@ const REGISTERS: Record<string, Reg> = {
     select: "id, code, child, class_sought, parent_name, mobile, source, details, enquiry_id, applied_on, status, level, level_since, admission_no, created_at",
     order: ["applied_on", "created_at"],
     filters: ["status", "source"],
-    create: z.object({ child: txt(150).min(1, "Enter the child's name."), class_sought: txt(30).min(1), parent_name: txt(150).min(1, "Enter the parent's name."), mobile: opt(txt(30)), source: txt(40).min(1), details: z.record(z.string(), z.unknown()).refine((d) => aadhaarOk(d.aadhaar), "Aadhaar has 12 digits.").optional().transform(hideAadhaar), applied_on: date.optional() }).strict(),
+    create: z.object({
+      child: txt(150).min(1, "Enter the student's full name."),
+      class_sought: txt(30).min(1, "Select class or course."),
+      parent_name: txt(150).min(1, "Enter the guardian's name."),
+      mobile: opt(txt(30)),
+      source: txt(40).min(1).default("Front office"),
+      applied_on: date.optional(),
+      details: z.record(z.string(), z.unknown()).refine((d) => aadhaarOk(d.aadhaar), "Aadhaar has 12 digits.").optional().transform(hideAadhaar),
+      dob: opt(date),
+      gender: opt(z.enum(["Female", "Male", "Other"])),
+      email: opt(txt(200)),
+      batch: opt(txt(60)),
+      relation: opt(txt(40)),
+      emergency_contact: opt(txt(30)),
+    }).strict().transform(({ dob, gender, email, batch, relation, emergency_contact, details, ...rest }) => {
+      const merged = { ...(details ?? {}), ...(dob ? { dob } : {}), ...(gender ? { gender } : {}), ...(email ? { email } : {}), ...(batch ? { batch } : {}), ...(relation ? { relation } : {}), ...(emergency_contact ? { emergency_contact } : {}) };
+      return { ...rest, details: hideAadhaar(merged) };
+    }),
     patch: z.object({ status: z.enum(["Under review", "Approved", "Fee paid", "Registered", "Allocated", "Returned", "Rejected", "Waitlisted"]) }).partial().strict(),
   },
   "adm-documents": {

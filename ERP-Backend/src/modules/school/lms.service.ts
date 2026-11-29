@@ -2,7 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent } from "./student-mgmt.service";
 
 /** Homework, assignments, study materials, online classes, online tests, submissions and evaluation. */
 const uid = z.string().uuid();
@@ -124,7 +124,7 @@ export async function addSubmission(inst: string, input: unknown) {
   const i = z.object({ homework_id: uid, student_id: uid, submitted_on: iso.optional(), status: z.enum(["Submitted", "Pending", "Late"]).optional() }).strict().parse(input);
   const hw = check(await supabaseAdmin.from("homework").select("id, due_on, section_id").eq("id", i.homework_id).eq("institution_id", inst).maybeSingle()) as { id: string; due_on: string; section_id: string } | null;
   if (!hw) throw new HttpError(404, "Homework not found.");
-  const kid = (await roster(inst)).items.find((r) => r.id === i.student_id);
+  const kid = await rosterStudent(inst, i.student_id);
   if (!kid) throw new HttpError(404, "Student not found.");
   if (kid.section_id !== hw.section_id) throw new HttpError(400, "That student isn't in this homework's class.");
   const on = i.submitted_on ?? today();

@@ -6,6 +6,7 @@ import { runAgent } from "../admin/assist-agent";
 import type { ChatMessage } from "../admin/assist.service";
 import { MODEL, NOT_SET, limit, provider, tidy } from "../admin/assist.service";
 import * as dash from "./dashboard.service";
+import * as live from "./dashboard-live.service";
 import * as fe2 from "./fees2.service";
 import * as accSvc from "../accounts/accounts.service";
 import { SCHOOL_MENU } from "./school-portal-map";
@@ -111,8 +112,8 @@ async function runTool(inst: string, name: string, input: Record<string, unknown
       }
       return trim({ overdue_students: r.items.length, total_due: r.items.reduce((n, x) => n + x.due, 0), students: r.items.slice(0, 30).map((x) => ({ name: x.student, class: x.class_label, parent: x.father, mobile: x.mobile, due: x.due, days_overdue: x.days_overdue })) });
     }
-    if (name === "attendance_today") return trim(await dash.attendanceOverview(inst));
-    if (name === "admissions_summary") return trim(await dash.admissionOverview(inst));
+    if (name === "attendance_today") { const a = await live.attendance(inst); return trim({ date: a.date, today: a.day, by_section: a.sections, month_by_month: a.months, absent_three_days_or_more: a.long_absent }); }
+    if (name === "admissions_summary") { const a = await live.admissions(inst, undefined, { role, modules: modules ?? ["admissions"] }); return trim({ year: a.year?.name, funnel: a.funnel, rejected: a.rejected }); }
     if (name === "portal_guide") return menuFor(modules);
     if (name === "open_page_link") {
       const href = String(input.href ?? "");
@@ -131,7 +132,7 @@ export async function schoolChat(messages: ChatMessage[], page: string | undefin
   if (!ID.test(inst)) throw new HttpError(400, "No school is selected.");
   const which = provider();
   if (!which) throw new HttpError(503, NOT_SET);
-  limit(who);
+  await limit(who);
   const { data } = await supabaseAdmin.from("institutions").select("name").eq("id", inst).maybeSingle();
   const school = (data as { name: string } | null)?.name ?? "the school";
   const system = [

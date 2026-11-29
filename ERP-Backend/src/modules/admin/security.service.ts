@@ -2,6 +2,7 @@ import type { Request } from "express";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
+import { invalidate, onInvalidate } from "../../lib/cache-bus";
 
 // ── client address ──────────────────────────────────────────
 /** Caller address as Express sees it (X-Forwarded-For is only used when the app trusts its proxy). */
@@ -50,6 +51,10 @@ export function ipMatches(ip: string, cidr: string): boolean {
 // ── allowlist ───────────────────────────────────────────────
 const TTL_MS = 30_000;
 let cache: { at: number; list: string[] } | null = null;
+onInvalidate("ip-lists", () => {
+  cache = null;
+  blockCache = null;
+});
 
 async function loadList(): Promise<string[]> {
   if (cache && Date.now() - cache.at < TTL_MS) return cache.list;
@@ -77,7 +82,7 @@ export async function addAllowlist(cidrInput: string, label: string | null, requ
   const row = check(
     await supabaseAdmin.from("ip_allowlist").insert({ cidr, label, created_by: actorProfileId ?? null }).select("id, cidr, label, created_at").single()
   );
-  cache = null;
+  invalidate("ip-lists");
   return row;
 }
 
@@ -89,7 +94,7 @@ export async function removeAllowlist(id: string, requesterIp: string) {
     throw new HttpError(400, `This would lock you out: your current address (${requesterIp}) would no longer be covered.`);
   }
   check(await supabaseAdmin.from("ip_allowlist").delete().eq("id", id).select("id"));
-  cache = null;
+  invalidate("ip-lists");
   return { success: true };
 }
 
@@ -130,12 +135,12 @@ export async function addBlock(cidrInput: string, reason: string | null, request
   const existing = check(await supabaseAdmin.from("ip_blocklist").select("id").eq("cidr", cidr).maybeSingle());
   if (existing) throw new HttpError(409, "That address is already blocked.");
   const row = check(await supabaseAdmin.from("ip_blocklist").insert({ cidr, reason, created_by: actorProfileId ?? null }).select("id, cidr, reason, created_at").single());
-  blockCache = null;
+  invalidate("ip-lists");
   return row;
 }
 
 export async function removeBlock(id: string) {
   check(await supabaseAdmin.from("ip_blocklist").delete().eq("id", id).select("id"));
-  blockCache = null;
+  invalidate("ip-lists");
   return { success: true };
 }

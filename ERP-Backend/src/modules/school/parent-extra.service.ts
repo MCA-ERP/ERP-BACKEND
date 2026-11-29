@@ -22,7 +22,7 @@ interface Req { id: string; code: string; kind: string; guardian_id: string; stu
 export async function listRequests(inst: string, kind: string) {
   if (!RK[kind]) throw new HttpError(404, "Unknown request type.");
   const [rows, ro] = await Promise.all([
-    supabaseAdmin.from("parent_requests").select("id, code, kind, guardian_id, student_id, req_type, details, current_number, new_number, reason, raised_on, status, guardians:guardian_id(full_name, phone)").eq("institution_id", inst).eq("kind", kind).order("raised_on", { ascending: false }).order("created_at", { ascending: false }).limit(2000),
+    supabaseAdmin.from("parent_requests").select("*, guardians:guardian_id(full_name, phone)").eq("institution_id", inst).eq("kind", kind).order("raised_on", { ascending: false }).order("created_at", { ascending: false }).limit(2000),
     roster(inst),
   ]);
   const kids = new Map(ro.items.map((r) => [r.id, r]));
@@ -30,11 +30,19 @@ export async function listRequests(inst: string, kind: string) {
     statuses: RK[kind],
     items: (check(rows) as unknown as Req[]).map((r) => {
       const s = r.student_id ? kids.get(r.student_id) : undefined;
-      return { id: r.id, code: r.code, req_type: r.req_type ?? "", details: r.details, current_number: r.current_number ?? "", new_number: r.new_number ?? "", reason: r.reason ?? "", raised_on: r.raised_on, status: r.status, parent: one(r.guardians)?.full_name ?? "", student: s?.name ?? "", student_id: r.student_id, class_label: s?.class_label ?? "" };
+      return { document: (r as { attachment_name?: string | null }).attachment_name ?? "", id: r.id, code: r.code, req_type: r.req_type ?? "", details: r.details, current_number: r.current_number ?? "", new_number: r.new_number ?? "", reason: r.reason ?? "", raised_on: r.raised_on, status: r.status, parent: one(r.guardians)?.full_name ?? "", student: s?.name ?? "", student_id: r.student_id, class_label: s?.class_label ?? "" };
     }),
   };
 }
 
+/** A short-lived link to the document a parent attached to a request of this school. */
+export async function requestDocument(inst: string, id: string) {
+  const r = check(await supabaseAdmin.from("parent_requests").select("attachment_path").eq("id", id).eq("institution_id", inst).maybeSingle()) as { attachment_path: string | null } | null;
+  if (!r?.attachment_path) throw new HttpError(404, "No document is attached.");
+  const link = await supabaseAdmin.storage.from("parent-request-docs").createSignedUrl(r.attachment_path, 120);
+  if (link.error || !link.data) throw new HttpError(502, "Could not open the document.");
+  return { url: link.data.signedUrl };
+}
 export async function addRequest(inst: string, body: unknown, actor?: string) {
   const i = z.object({ kind: z.enum(["leave", "correction", "mobile", "other", "app"]), guardian_id: z.string().uuid("Choose the parent."), student_id: z.string().uuid().optional().or(z.literal("")), req_type: txt(60).optional(), details: txt(400).optional(), new_number: txt(30).optional(), reason: txt(200).optional() }).strict().parse(body);
   const g = check(await supabaseAdmin.from("guardians").select("id, phone").eq("id", i.guardian_id).eq("institution_id", inst).maybeSingle()) as { id: string; phone: string } | null;

@@ -30,7 +30,7 @@ export async function termRows(inst: string, child: Child) {
     const nums = [...new Set(p.lines.filter((l) => l.line_key.startsWith(`T${t.term}:`)).map((l) => receipts.get(l.payment_id) ?? ""))].filter(Boolean);
     return { term: t.term, name: t.name, due_date: t.date, amount: t.amount + late, due: t.due + late, late, status: t.status === "Scheduled" ? "Upcoming" : t.status, receipt: nums.join(", ") };
   });
-  return { has_plan: s.has_plan, terms, lines: d.lines, outstanding: d.outstanding, payments: p.rows };
+  return { has_plan: s.has_plan, terms, lines: d.lines, outstanding: d.outstanding, payments: p.rows, paid_lines: p.lines };
 }
 
 /** One line for the dashboard tile and the sidebar badge. */
@@ -44,7 +44,24 @@ export async function feeSummary(inst: string, child: Child) {
 export async function feeStatus(inst: string, me: string) {
   const fam = await family(inst, me);
   const items = await Promise.all(fam.children.map(async (c) => ({ student_id: c.id, name: c.name, class_label: c.class_label, ...(await termRows(inst, c)) })));
-  return { items: items.map(({ lines: _l, payments: _p, ...x }) => x) };
+  return { items: items.map(({ lines: _l, payments: _p, paid_lines: _q, ...x }) => x) };
+}
+
+export async function allFees(inst: string, me: string) {
+  const fam = await family(inst, me);
+  const kids = await Promise.all(fam.children.map(async (c) => {
+    const f = await termRows(inst, c);
+    const paidFor = (id: string) => f.paid_lines.filter((l) => l.payment_id === id);
+    return {
+      dues: f.terms.filter((t) => t.due > 0).map((t) => ({ student_id: c.id, child: c.first_name, class_label: c.class_label, term: t.term, name: t.name, due_date: t.due_date, amount: t.due, late: t.late, status: t.status, payable: f.lines.some((l) => l.term === t.term) })),
+      payments: f.payments.filter((p) => p.status === "Paid").map((p) => ({ id: p.id, student_id: c.id, child: c.first_name, class_label: c.class_label, term: [...new Set(paidFor(p.id).map((l) => `Term ${l.line_key.slice(1).split(":")[0]}`))].join(", "), receipt_no: p.receipt_no, total: p.total, paid_on: p.paid_on, mode: p.mode })),
+    };
+  }));
+  return {
+    online: razorpayConfigured(), mobile: fam.guardian.phone,
+    dues: kids.flatMap((k) => k.dues).sort((a, b) => a.child.localeCompare(b.child) || a.term - b.term),
+    payments: kids.flatMap((k) => k.payments).sort((a, b) => b.paid_on.localeCompare(a.paid_on)),
+  };
 }
 
 export async function fees(inst: string, me: string, studentId?: unknown) {
@@ -57,6 +74,7 @@ export async function fees(inst: string, me: string, studentId?: unknown) {
     student: { id: child.id, name: child.name, class_label: child.class_label },
     online: razorpayConfigured(),
     ...f,
+    paid_lines: undefined,
     concessions: (check(con) ?? []) as { id: string; code: string; ctype: string; reason: string; amount: number; requested_on: string; status: string; source: string }[],
   };
 }
@@ -90,15 +108,40 @@ export async function payOrder(inst: string, me: string, input: unknown) {
   return { order_id: order.id, amount: order.amount, currency: order.currency, key_id: process.env.RAZORPAY_KEY_ID ?? "", name: child.name, parent: fam.guardian.full_name };
 }
 
+const manySchema = z.object({ items: z.array(z.object({ student_id: uid, term: z.number().int().min(1).max(4) }).strict()).min(1, "Choose at least one fee.").max(20), mode: z.enum(["UPI", "Card", "Bank"]).default("UPI") }).strict();
+export async function payOrderMany(inst: string, me: string, input: unknown) {
+  const i = manySchema.parse(input);
+  const fam = await family(inst, me);
+  const parts = await Promise.all([...new Set(i.items.map((x) => x.student_id))].map(async (id) => {
+    const child = fam.children.find((c) => c.id === id);
+    if (!child) throw new HttpError(404, "Student not found.");
+    const d = await dues(inst, child.id);
+    const terms = new Set(i.items.filter((x) => x.student_id === id).map((x) => x.term));
+    const lines = d.lines.filter((l) => terms.has(l.term));
+    if ([...terms].some((t) => !lines.some((l) => l.term === t))) throw new HttpError(409, "One of those fees is already paid or not due yet. Reload the page.");
+    return { child, keys: lines.map((l) => l.key), amount: lines.reduce((n, l) => n + l.due, 0) };
+  }));
+  const amount = parts.reduce((n, p) => n + p.amount, 0);
+  if (amount <= 0) throw new HttpError(400, "There is nothing to pay.");
+  if (!razorpayConfigured()) throw new HttpError(503, "Online payments are not set up for this school yet. Please pay at the school's fee counter.");
+  const order = await createOrder({ amountPaise: amount * 100, receipt: `${parts[0].child.registration_no}-${Date.now().toString(36)}`, notes: { institution_id: inst, student_id: parts.map((p) => p.child.id).join(",").slice(0, 250), purpose: "school_fee" } });
+  for (const p of parts) {
+    check(await supabaseAdmin.from("fee_payments").update({ status: "Failed" }).eq("institution_id", inst).eq("student_id", p.child.id).eq("created_by", me).eq("collected_at", "Online").eq("status", "Pending").like("reference", "order%").select("id"));
+    await collect(inst, { student_id: p.child.id, line_keys: p.keys, mode: i.mode, reference: order.id.slice(0, 60), concession: 0, collected_at: "Online", status: "Pending" }, me);
+  }
+  return { order_id: order.id, amount: order.amount, currency: order.currency, key_id: process.env.RAZORPAY_KEY_ID ?? "", name: parts.map((p) => p.child.first_name).join(" and "), parent: fam.guardian.full_name };
+}
+
 const verifySchema = z.object({ razorpay_order_id: z.string().regex(/^order_[A-Za-z0-9]{4,40}$/), razorpay_payment_id: z.string().min(1).max(60), razorpay_signature: z.string().min(1).max(200) }).strict();
 export async function payVerify(inst: string, me: string, input: unknown) {
   const i = verifySchema.parse(input);
   const fam = await family(inst, me);
   const rows = (check(await supabaseAdmin.from("fee_payments").select("id, student_id, status, receipt_no, total, reference").eq("institution_id", inst).eq("created_by", me).eq("collected_at", "Online").like("reference", `${i.razorpay_order_id}%`).limit(5)) ?? []) as { id: string; student_id: string; status: string; receipt_no: string; total: number; reference: string }[];
-  const p = rows.find((r) => r.reference.split(" ")[0] === i.razorpay_order_id && fam.children.some((c) => c.id === r.student_id));
+  const mine = rows.filter((r) => r.reference.split(" ")[0] === i.razorpay_order_id && fam.children.some((c) => c.id === r.student_id));
+  const p = mine[0];
   if (!p) throw new HttpError(404, "Payment not found.");
   if (!verifyCheckoutSignature(i.razorpay_order_id, i.razorpay_payment_id, i.razorpay_signature)) throw new HttpError(400, "The payment could not be verified. If money was taken it will be matched by the school.");
-  if (p.status !== "Paid") check(await supabaseAdmin.from("fee_payments").update({ status: "Paid", paid_on: today(), reference: `${i.razorpay_order_id} ${i.razorpay_payment_id}`.slice(0, 60) }).eq("id", p.id).eq("institution_id", inst).in("status", ["Pending", "Failed"]).select("id"));
+  for (const p of mine) if (p.status !== "Paid") check(await supabaseAdmin.from("fee_payments").update({ status: "Paid", paid_on: today(), reference: `${i.razorpay_order_id} ${i.razorpay_payment_id}`.slice(0, 60) }).eq("id", p.id).eq("institution_id", inst).in("status", ["Pending", "Failed"]).select("id"));
   return { ok: true, payment_id: p.id, receipt_no: p.receipt_no, total: p.total };
 }
 
@@ -106,9 +149,9 @@ export async function payVerify(inst: string, me: string, input: unknown) {
 export async function settleFeeOrder(orderId: string, paymentId: string): Promise<boolean> {
   if (!/^order_[A-Za-z0-9]{4,40}$/.test(orderId)) return false;
   const rows = (check(await supabaseAdmin.from("fee_payments").select("id, institution_id, status, reference").eq("collected_at", "Online").like("reference", `${orderId}%`).limit(5)) ?? []) as { id: string; institution_id: string; status: string; reference: string }[];
-  const p = rows.find((r) => r.reference.split(" ")[0] === orderId);
-  if (!p) return false;
-  if (p.status !== "Paid") check(await supabaseAdmin.from("fee_payments").update({ status: "Paid", paid_on: today(), reference: `${orderId} ${paymentId}`.slice(0, 60) }).eq("id", p.id).eq("institution_id", p.institution_id).in("status", ["Pending", "Failed"]).select("id"));
+  const mine = rows.filter((r) => r.reference.split(" ")[0] === orderId);
+  if (!mine.length) return false;
+  for (const p of mine) if (p.status !== "Paid") check(await supabaseAdmin.from("fee_payments").update({ status: "Paid", paid_on: today(), reference: `${orderId} ${paymentId}`.slice(0, 60) }).eq("id", p.id).eq("institution_id", p.institution_id).in("status", ["Pending", "Failed"]).select("id"));
   return true;
 }
 

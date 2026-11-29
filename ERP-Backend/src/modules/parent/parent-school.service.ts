@@ -1,3 +1,4 @@
+import { renew as renewIssue, settings as librarySettings } from "../school/lib2.service";
 import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
@@ -47,7 +48,7 @@ export async function requests(inst: string, me: string, mods: string[], student
 }
 
 const bodies = {
-  leave: z.object({ leave_type: z.enum(["Sick leave", "Family function", "Travel", "Other"]), from_date: iso, to_date: iso }),
+  leave: z.object({ leave_type: z.enum(["Fever", "Sick leave", "Medical appointment", "Family function", "Travel", "Other"]), from_date: iso, to_date: iso }),
   certificate: z.object({ kind: z.enum(["Bonafide", "Study", "Conduct", "Character", "Transfer"]), purpose: txt(120).min(2, "Enter the purpose.") }),
   transport: z.object({ details: txt(200).min(3, "Choose the route and stop you need.") }),
   mess: z.object({ meals: z.enum(["Lunch", "Lunch + snacks"]), diet: z.enum(["Veg", "Non-veg", "Jain"]), start_on: iso }),
@@ -159,7 +160,8 @@ export async function ptm(inst: string, me: string, studentId?: unknown) {
       const all = slots.filter((x) => x.session_id === s.id);
       const mine = all.find((x) => x.student_id === child.id && x.guardian_id && fam.guardianIds.includes(x.guardian_id));
       // other families' bookings are never described: a slot is simply free or not
-      return { session_id: s.id, date: s.meet_date, room: s.room, teacher: t.name, role: t.role, booked: mine ? { id: mine.id, time: hhmm(mine.slot_time), topic: mine.topic, met: mine.status === "Met" } : null, free: all.filter((x) => x.status === "Free").map((x) => ({ id: x.id, time: hhmm(x.slot_time) })) };
+      const grid = all.map((x) => ({ id: x.id, time: hhmm(x.slot_time), state: x.id === mine?.id ? "Yours" : x.status === "Free" ? "Free" : x.status === "Blocked" ? "Break" : "Booked" }));
+      return { session_id: s.id, grid, date: s.meet_date, room: s.room, teacher: t.name, role: t.role, booked: mine ? { id: mine.id, time: hhmm(mine.slot_time), topic: mine.topic, met: mine.status === "Met" } : null, free: all.filter((x) => x.status === "Free").map((x) => ({ id: x.id, time: hhmm(x.slot_time) })) };
     }),
   };
 }
@@ -305,28 +307,41 @@ export async function libraryData(inst: string, child: Child) {
   const [iss, res, fines] = await Promise.all([
     supabaseAdmin.from("lib_issues").select("id, issued_on, due_on, returned_on, renewals, status, lib_copies:copy_id(accession_no, lib_books:book_id(title, author))").eq("institution_id", inst).eq("member_id", member.id).order("issued_on", { ascending: false }).limit(100),
     supabaseAdmin.from("lib_reservations").select("id, code, reserved_on, status, lib_books:book_id(title, author)").eq("institution_id", inst).eq("member_id", member.id).order("reserved_on", { ascending: false }).limit(50),
-    supabaseAdmin.from("lib_fines").select("id, code, reason, amount, fined_on, status").eq("institution_id", inst).eq("member_id", member.id).order("fined_on", { ascending: false }).limit(50),
+    supabaseAdmin.from("lib_fines").select("id, code, reason, amount, fined_on, status, issue:issue_id(due_on, lib_copies:copy_id(lib_books:book_id(title)))").eq("institution_id", inst).eq("member_id", member.id).order("fined_on", { ascending: false }).limit(50),
   ]);
   return {
     member: { code: member.code, valid_until: member.valid_until, status: member.status },
-    issues: ((check(iss) ?? []) as unknown as { id: string; issued_on: string; due_on: string; returned_on: string | null; renewals: number; status: string; lib_copies: { accession_no: string; lib_books: Book } | { accession_no: string; lib_books: Book }[] | null }[]).map((r) => { const c = one(r.lib_copies); const b = one(c?.lib_books ?? null); return { id: r.id, title: b?.title ?? "", author: b?.author ?? "", accession: c?.accession_no ?? "", issued_on: r.issued_on, due_on: r.due_on, returned_on: r.returned_on ?? "", status: r.status === "Issued" && r.due_on < today() ? "Overdue" : r.status }; }),
+    issues: ((check(iss) ?? []) as unknown as { id: string; issued_on: string; due_on: string; returned_on: string | null; renewals: number; status: string; lib_copies: { accession_no: string; lib_books: Book } | { accession_no: string; lib_books: Book }[] | null }[]).map((r) => { const c = one(r.lib_copies); const b = one(c?.lib_books ?? null); return { id: r.id, title: b?.title ?? "", author: b?.author ?? "", accession: c?.accession_no ?? "", renewals: r.renewals, issued_on: r.issued_on, due_on: r.due_on, returned_on: r.returned_on ?? "", status: r.status === "Issued" && r.due_on < today() ? "Overdue" : r.status }; }),
     reservations: ((check(res) ?? []) as unknown as { id: string; code: string; reserved_on: string; status: string; lib_books: Book }[]).map((r) => ({ id: r.id, code: r.code, title: one(r.lib_books)?.title ?? "", date: r.reserved_on, status: r.status })),
-    fines: (check(fines) ?? []) as { id: string; code: string; reason: string; amount: number; fined_on: string; status: string }[],
+    fines: ((check(fines) ?? []) as unknown as { id: string; code: string; reason: string; amount: number; fined_on: string; status: string; issue: unknown }[]).map(({ issue, ...f }) => {
+      const i = one(issue as { due_on: string; lib_copies: unknown } | null); const c = one((i?.lib_copies ?? null) as { lib_books: unknown } | null);
+      return { ...f, book: one((c?.lib_books ?? null) as { title: string } | null)?.title ?? "", was_due: i?.due_on ?? "" };
+    }),
   };
 }
 export async function library(inst: string, me: string, studentId?: unknown) {
   const { child } = await childOf(inst, me, studentId);
-  return libraryData(inst, child);
+  const [data, set] = await Promise.all([libraryData(inst, child), librarySettings(inst)]);
+  return { ...data, rules: { per_day: set.late_student, days: set.days_student, renewals: set.renewals } };
+}
+/** A parent renews their own child's book, under the same rules the library desk uses; a late book is returned instead. */
+export async function renewBook(inst: string, me: string, studentId: unknown, issueId: string) {
+  const { child } = await childOf(inst, me, studentId);
+  const issue = (await libraryData(inst, child)).issues.find((i) => i.id === uid.parse(issueId));
+  if (!issue) throw new HttpError(404, "Book not found.");
+  if (issue.returned_on || issue.status !== "Issued") throw new HttpError(409, issue.status === "Overdue" ? "This book is late. Please return it to the library." : "This book can't be renewed.");
+  return renewIssue(inst, issue.id);
 }
 
 // ═════════════ mess ═════════════
 export async function mess(inst: string, me: string, studentId?: unknown) {
   const { child } = await childOf(inst, me, studentId);
-  const [plan, menu, reqs] = await Promise.all([
+  const [plan, menu, reqs, health] = await Promise.all([
     supabaseAdmin.from("mess_day_students").select("meals, diet, since, per_month, allergy, opted").eq("institution_id", inst).eq("student_id", child.id).maybeSingle(),
     supabaseAdmin.from("hostel_menu").select("day, breakfast, lunch, snacks, dinner").eq("institution_id", inst).order("day"),
     supabaseAdmin.from("mess_requests").select("id, code, meals, diet, start_on, requested_on, status").eq("institution_id", inst).eq("student_id", child.id).order("requested_on", { ascending: false }).limit(20),
+    supabaseAdmin.from("student_health").select("allergies").eq("institution_id", inst).eq("student_id", child.id).maybeSingle(),
   ]);
   const p = check(plan) as { meals: string; diet: string; since: string; per_month: number | null; allergy: string; opted: boolean } | null;
-  return { plan: p?.opted ? p : null, menu: (check(menu) ?? []) as { day: number; breakfast: string; lunch: string; snacks: string; dinner: string }[], requests: (check(reqs) ?? []) as { id: string; code: string; meals: string; diet: string; start_on: string | null; requested_on: string; status: string }[] };
+  return { allergy: [(check(health) as { allergies?: string } | null)?.allergies, p?.allergy].filter(Boolean).join(", "), plan: p?.opted ? p : null, menu: (check(menu) ?? []) as { day: number; breakfast: string; lunch: string; snacks: string; dinner: string }[], requests: (check(reqs) ?? []) as { id: string; code: string; meals: string; diet: string; start_on: string | null; requested_on: string; status: string }[] };
 }

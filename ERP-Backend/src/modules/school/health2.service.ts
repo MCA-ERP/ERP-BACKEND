@@ -2,7 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent, currentYear } from "./student-mgmt.service";
 import { staffList } from "./attendance2.service";
 import { health, firstAid } from "./campus.service";
 
@@ -16,7 +16,7 @@ const upd = async (table: string, inst: string, id: string, row: object, where: 
   let q = supabaseAdmin.from(table).update(row).eq("id", id).eq("institution_id", inst); for (const [k, v] of Object.entries(where)) q = q.eq(k, v);
   const r = check(await q.select("id")) as unknown[]; if (!r.length) throw new HttpError(409, "That can't be done in its current state."); return { ok: true };
 };
-const ensure = async (inst: string, id: string) => { if (!(await enrolled(inst)).some((x) => x.id === id)) throw new HttpError(404, "Student not found."); };
+const ensure = async (inst: string, id: string) => { const x = await rosterStudent(inst, id); if (!x || (x.status !== "Enrolled" && x.enrol_status !== "Enrolled")) throw new HttpError(404, "Student not found."); };
 
 // ═════════════ health records (derived), screening ═════════════
 export async function healthRecords(inst: string) {
@@ -85,11 +85,11 @@ export async function addCertTemplate(inst: string, input: unknown) {
 }
 export async function editCertTemplate(inst: string, id: string, input: unknown) { const i = TPL.parse(input); return upd("cert_templates", inst, id, { ...i, last_edited: i.last_edited ?? today() }); }
 export async function certFacts(inst: string, studentId: string, kind: string) {
-  const k = z.enum(KINDS).parse(kind); const r = await roster(inst); const s = r.items.find((x) => x.id === studentId && (x.status === "Enrolled" || x.enrol_status === "Enrolled")); if (!s) throw new HttpError(404, "Student not found.");
+  const k = z.enum(KINDS).parse(kind); const year = await currentYear(inst); const x = await rosterStudent(inst, studentId, year); const s = x && (x.status === "Enrolled" || x.enrol_status === "Enrolled") ? x : undefined; if (!s) throw new HttpError(404, "Student not found.");
   const [st, g, i, n] = await Promise.all([supabaseAdmin.from("students").select("date_of_birth, registration_no").eq("id", studentId).maybeSingle(), supabaseAdmin.from("student_guardians").select("relation, is_primary_contact, guardians:guardian_id(full_name)").eq("student_id", studentId), supabaseAdmin.from("institutions").select("name").eq("id", inst).maybeSingle(), nextCode(inst)]);
   const G = (check(g) as unknown as { relation: string; is_primary_contact: boolean; guardians: { full_name: string } | { full_name: string }[] | null }[]).sort((a, b) => Number(b.is_primary_contact) - Number(a.is_primary_contact))[0]; const gn = G ? (Array.isArray(G.guardians) ? G.guardians[0] : G.guardians)?.full_name ?? "" : "";
   const D = check(st) as { date_of_birth: string | null; registration_no: string } | null;
-  return { school: (check(i) as { name: string } | null)?.name ?? "", name: s.name, class_label: s.class_label, parent: gn, relation: G?.relation ?? "", dob: D?.date_of_birth ?? null, admission_no: D?.registration_no ?? s.registration_no, year: r.year?.name ?? "", status: "Active", next_code: n as string, kind: k };
+  return { school: (check(i) as { name: string } | null)?.name ?? "", name: s.name, class_label: s.class_label, parent: gn, relation: G?.relation ?? "", dob: D?.date_of_birth ?? null, admission_no: D?.registration_no ?? s.registration_no, year: year?.name ?? "", status: "Active", next_code: n as string, kind: k };
 }
 export async function certStudents(inst: string) { return { students: await picker(inst) }; }
 export async function issueCert(inst: string, input: unknown) {
@@ -120,7 +120,7 @@ export async function decideCert(inst: string, id: string, input: unknown) {
 }
 export async function verifyCert(inst: string, code: string) {
   const c = z.string().trim().min(3).max(30).parse(code); const r = check(await supabaseAdmin.from("certificates").select("kind, code, student_id, purpose, issued_on, status").eq("institution_id", inst).ilike("code", c).maybeSingle()) as { kind: string; code: string; student_id: string; purpose: string; issued_on: string; status: string } | null;
-  if (!r) return { found: false as const }; const s = (await roster(inst)).items.find((x) => x.id === r.student_id);
+  if (!r) return { found: false as const }; const s = await rosterStudent(inst, r.student_id);
   return { found: true as const, genuine: r.status === "Issued", kind: r.kind, code: r.code, status: r.status, student: s?.name ?? "", class_label: s?.class_label ?? "", purpose: r.purpose, issued_on: r.issued_on };
 }
 

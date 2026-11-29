@@ -1,5 +1,6 @@
 import fetch, { Headers, Request as FetchRequest, Response as FetchResponse } from "cross-fetch";
-import { flushTelemetry, telemetry } from "./lib/telemetry";
+import cluster from "node:cluster";
+import { telemetry } from "./lib/telemetry";
 
 if (typeof (globalThis as any).fetch === "undefined") {
   (globalThis as any).fetch = fetch;
@@ -30,6 +31,8 @@ import { publicRouter } from "./modules/public/public.routes";
 import { webhookRouter } from "./modules/billing/billing.routes";
 import { partnerRouter } from "./modules/integrations/partner.routes";
 import { startScheduler } from "./modules/messaging/scheduler";
+import { workerCount } from "./lib/instances";
+import { runWorkers, startServer } from "./cluster";
 import { auditLogger } from "./middleware/auditLogger";
 import { HttpError } from "./lib/http-error";
 import { apiLimiter, corsOptions, loginLimiter, publicLimiter, securityHeaders, webhookLimiter, partnerLimiter } from "./middleware/security";
@@ -157,24 +160,19 @@ app.use((err: Error, _req: Request, res: Response, _next: express.NextFunction) 
   });
 });
 
-// Start Server
-app.listen(PORT, async () => {
-  console.log(`====================================================`);
-  console.log(`🚀 Education ERP Backend API running on port ${PORT}`);
-  console.log(`🌐 API Base URL: http://localhost:${PORT}/api/v1`);
-  console.log(`🩺 Health check: http://localhost:${PORT}/health`);
-  console.log(`====================================================`);
+// Start Server: one process, or WEB_CONCURRENCY worker processes sharing the port (see cluster.ts)
+if (cluster.isPrimary && workerCount() > 1) runWorkers(workerCount());
+else
+  startServer(app, PORT, async (background) => {
+    console.log(`====================================================`);
+    console.log(`🚀 Education ERP Backend API running on port ${PORT}`);
+    console.log(`🌐 API Base URL: http://localhost:${PORT}/api/v1`);
+    console.log(`🩺 Health check: http://localhost:${PORT}/health`);
+    console.log(`====================================================`);
 
-  startScheduler();
-  const dbHealth = await testDbConnection();
-  console.log(`🗄️ Database status: ${dbHealth.ok ? "Connected ✅" : "Notice ⚠️ (" + dbHealth.message + ")"}`);
-});
-
-// write what has been counted before the process stops
-for (const sig of ["SIGINT", "SIGTERM"] as const) {
-  process.once(sig, () => {
-    void flushTelemetry().finally(() => process.exit(0));
+    if (background) startScheduler();
+    const dbHealth = await testDbConnection();
+    console.log(`🗄️ Database status: ${dbHealth.ok ? "Connected ✅" : "Notice ⚠️ (" + dbHealth.message + ")"}`);
   });
-}
 
 export default app;

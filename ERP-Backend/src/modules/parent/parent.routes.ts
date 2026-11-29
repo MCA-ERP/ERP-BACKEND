@@ -9,6 +9,10 @@ import * as pf from "./parent-profile.service";
 import * as ln from "./parent-learning.service";
 import * as fe from "./parent-fees.service";
 import * as sc from "./parent-school.service";
+import * as mo from "./parent-more.service";
+import * as li from "./parent-life.service";
+import * as ca from "./parent-care.service";
+import { MAX_PRIVATE_FILE, PRIVATE_TYPES } from "../../lib/private-files";
 import { parentChat } from "./parent-assist";
 import { transcribe as transcribeAudio } from "../admin/assist.service";
 import * as t from "../teacher/teacher.service";
@@ -99,15 +103,30 @@ parentRouter.get("/academics/records", exams, h(({ inst, me, req }) => {
   const q = z.object({ tab: z.enum(["report-cards", "marks", "coscholastic", "schedule", "progress", "holistic", "seat"]).default("report-cards"), child: z.string().uuid().optional(), exam: z.string().uuid().optional() }).parse(req.query);
   return ln.records(inst, me, q.child, q.tab, q.exam);
 }));
+parentRouter.put("/academics/holistic", exams, h(({ inst, me, req }) => mo.saveObservation(inst, me, req.body)));
+parentRouter.get("/academics/subjects", academics, h(({ inst, me }) => mo.subjects(inst, me)));
 parentRouter.get("/academics/syllabus", academics, h(({ inst, me, req }) => ln.syllabus(inst, me, child(req))));
 parentRouter.get("/academics/timetable", timetable, h(({ inst, me, req }) => ln.timetable(inst, me, child(req))));
 parentRouter.get("/academics/competitive", competitive, h(({ inst, me, req }) => ln.competitive(inst, me, child(req))));
 parentRouter.get("/attendance", attendance, h(({ inst, me, req }) => ln.attendance(inst, me, child(req))));
+parentRouter.get("/attendance/arrivals", attendance, h(({ inst, me, req }) => mo.arrivals(inst, me, child(req))));
+parentRouter.put("/attendance/alerts", attendance, h(({ inst, me, req }) => mo.saveAlerts(inst, me, req.body)));
 parentRouter.get("/homework", homework, h(({ inst, me, req }) => ln.homework(inst, me, child(req))));
 parentRouter.get("/online", online, h(({ inst, me, req }) => ln.online(inst, me, child(req))));
 
 // ── fees: amounts and payment results are decided here, never by the browser ──
 parentRouter.get("/fees", fees, h(({ inst, me, req }) => fe.fees(inst, me, child(req))));
+parentRouter.get("/fees/all", fees, h(({ inst, me }) => fe.allFees(inst, me)));
+parentRouter.get("/fees/structure", fees, h(({ inst, me, req }) => mo.feeStructure(inst, me, child(req))));
+parentRouter.post("/fees/orders", fees, h(({ inst, me, req }) => fe.payOrderMany(inst, me, req.body), 201));
+parentRouter.get("/store", fees, h(({ inst, me, req }) => mo.store(inst, me, child(req))));
+parentRouter.post("/store/order", fees, h(({ inst, me, req }) => mo.storeOrder(inst, me, req.body), 201));
+parentRouter.post("/store/verify", fees, h(({ inst, me, req }) => mo.storeVerify(inst, me, req.body)));
+parentRouter.get("/fees/concession-types", fees, h(({ inst }) => mo.concessionTypes(inst)));
+parentRouter.post("/fees/concession-requests", fees, h(({ inst, me, req }) => mo.askPercentConcession(inst, me, req.body), 201));
+// the body is the raw PDF, JPG or PNG; its type is checked against the file's own first bytes, its size against 5 MB
+parentRouter.post("/fees/concessions/:id/document", fees, express.raw({ type: ["application/pdf", "image/png", "image/jpeg"], limit: mo.MAX_DOC }), h(({ inst, me, req }) =>
+  mo.attachDocument(inst, me, uuid(req), String(req.headers["x-file-name"] ?? ""), String(req.headers["content-type"] ?? "").split(";")[0], Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)), 201));
 parentRouter.get("/fees/receipts/:id", fees, h(({ inst, me, req }) => fe.feeReceipt(inst, me, uuid(req))));
 parentRouter.post("/fees/order", fees, h(({ inst, me, req }) => fe.payOrder(inst, me, req.body), 201));
 parentRouter.post("/fees/verify", fees, h(({ inst, me, req }) => fe.payVerify(inst, me, req.body)));
@@ -127,10 +146,57 @@ parentRouter.delete("/ptm/:id", talk, h(({ inst, me, req }) => sc.cancelSlot(ins
 parentRouter.get("/notices", talk, h(({ inst, me, req }) => sc.notices(inst, me, child(req))));
 parentRouter.post("/notices/diary/:id/seen", talk, h(({ inst, me, req }) => sc.seeDiary(inst, me, child(req), uuid(req))));
 
+// ── canteen wallet ──
+parentRouter.get("/wallet", fees, h(({ inst, me, req }) => li.wallet(inst, me, child(req))));
+parentRouter.put("/wallet", fees, h(({ inst, me, req }) => li.saveWallet(inst, me, req.body)));
+parentRouter.post("/wallet/order", fees, h(({ inst, me, req }) => li.topUpOrder(inst, me, req.body), 201));
+parentRouter.post("/wallet/verify", fees, h(({ inst, me, req }) => li.topUpVerify(inst, me, req.body)));
+
+// ── requests to the school offices ──
+parentRouter.get("/office-requests", h(({ inst, me }) => li.myOfficeRequests(inst, me)));
+parentRouter.get("/office-requests/stops", transport, h(({ inst }) => li.transportStops(inst)));
+parentRouter.post("/office-requests", h(({ inst, me, mods, req }) => {
+  const need: Record<string, string[]> = { transport: ["transport"], hostel: ["hostel"], counselling: [], medication: ["health_welfare"], pickup: [] };
+  const codes = need[String(req.body?.kind)] ?? [];
+  if (codes.length && !codes.some((c) => mods.includes(c))) throw new HttpError(403, "Your school's plan does not include this feature.");
+  return li.officeRequest(inst, me, req.body);
+}, 201));
+parentRouter.post("/office-requests/:id/document", express.raw({ type: ["application/pdf", "image/png", "image/jpeg"], limit: li.MAX_DOC }), h(({ inst, me, req }) =>
+  li.attachPrescription(inst, me, uuid(req), String(req.headers["x-file-name"] ?? ""), String(req.headers["content-type"] ?? "").split(";")[0], Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)), 201));
+
+// ── chat, surveys and notification choices ──
+parentRouter.get("/chats", talk, h(({ inst, me }) => li.chats(inst, me)));
+parentRouter.get("/chats/files", talk, h(({ inst, me }) => li.sharedFiles(inst, me)));
+parentRouter.get("/chats/:id/messages", talk, h(({ inst, me, req }) => li.chatMessages(inst, me, uuid(req))));
+parentRouter.post("/chats/messages", talk, h(({ inst, me, req }) => li.sendChat(inst, me, req.body), 201));
+const polls = any("surveys");
+parentRouter.get("/surveys", polls, h(({ inst, me }) => li.surveys(inst, me)));
+parentRouter.get("/surveys/:id", polls, h(({ inst, me, req }) => li.surveyForm(inst, me, uuid(req))));
+parentRouter.post("/surveys/:id", polls, h(({ inst, me, req }) => li.answerSurvey(inst, me, uuid(req), req.body), 201));
+parentRouter.get("/notify-settings", talk, h(({ inst, me }) => li.notifySettings(inst, me)));
+parentRouter.put("/notify-settings", talk, h(({ inst, me, req }) => li.saveNotifySettings(inst, me, req.body)));
+
+// ── event replies ──
+parentRouter.get("/school-events", events, h(({ inst, me, req }) => li.schoolEvents(inst, me, child(req))));
+parentRouter.post("/school-events/reply", events, h(({ inst, me, req }) => li.replyEvent(inst, me, req.body)));
+parentRouter.post("/school-events/volunteer", events, h(({ inst, me, req }) => li.volunteer(inst, me, req.body), 201));
+
+// ── homework hand-in, school bus and health uploads; a file is sent as the raw body and checked from its first bytes ──
+const fileBody = express.raw({ type: PRIVATE_TYPES, limit: MAX_PRIVATE_FILE });
+const sent = (req: Request) => [String(req.headers["x-file-name"] ?? ""), String(req.headers["content-type"] ?? "").split(";")[0], Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)] as const;
+parentRouter.get("/work", homework, h(({ inst, me, req }) => ca.work(inst, me, child(req))));
+parentRouter.post("/work/done", homework, h(({ inst, me, req }) => ca.markDone(inst, me, req.body)));
+parentRouter.post("/work/:kind/:id/file", homework, fileBody, h(({ inst, me, req }) => ca.handIn(inst, me, String(req.query.child ?? ""), String(req.params.kind), uuid(req), ...sent(req)), 201));
+parentRouter.get("/bus", transport, h(({ inst, me, req }) => ca.bus(inst, me, child(req))));
+parentRouter.put("/bus/alerts", transport, h(({ inst, me, req }) => ca.saveBusRules(inst, me, req.body)));
+parentRouter.post("/health/updates", health, h(({ inst, me, req }) => ca.healthUpdate(inst, me, req.body), 201));
+parentRouter.post("/health/updates/:id/file", health, fileBody, h(({ inst, me, req }) => ca.attachHealthFile(inst, me, uuid(req), ...sent(req)), 201));
+
 // ── school life and care ──
 parentRouter.get("/events", events, h(({ inst, me, mods }) => sc.events(inst, me, mods)));
 parentRouter.get("/transport", transport, h(({ inst, me, req }) => sc.transport(inst, me, child(req))));
 parentRouter.get("/health", health, h(({ inst, me, req }) => sc.health(inst, me, child(req))));
+parentRouter.post("/library/issues/:id/renew", library, h(({ inst, me, req }) => sc.renewBook(inst, me, child(req), uuid(req))));
 parentRouter.get("/library", library, h(({ inst, me, req }) => sc.library(inst, me, child(req))));
 parentRouter.get("/mess", mess, h(({ inst, me, req }) => sc.mess(inst, me, child(req))));
 

@@ -6,7 +6,7 @@ import { HttpError } from "../../lib/http-error";
 import { getRules } from "./attendance.service";
 import { dayRange, hm, iso, istDate, lateAfter, one, uid } from "./attendance2.service";
 import type { St } from "./attendance2.service";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent } from "./student-mgmt.service";
 
 /** RFID / QR readers, cards and scans, leave, and attendance reports. */
 
@@ -38,7 +38,7 @@ export async function listCards(inst: string) {
 }
 export async function issueCard(inst: string, input: unknown) {
   const { student_id } = z.object({ student_id: uid }).strict().parse(input);
-  const s = (await roster(inst)).items.find((r) => r.id === student_id);
+  const s = await rosterStudent(inst, student_id);
   if (!s) throw new HttpError(404, "Student not found.");
   const cur = check(await supabaseAdmin.from("student_cards").select("status").eq("student_id", student_id).maybeSingle()) as { status: string } | null;
   if (cur?.status === "Issued") throw new HttpError(409, "This student already has a card.");
@@ -67,7 +67,7 @@ export async function listScans(inst: string, date: string) {
 }
 export async function addScan(inst: string, input: unknown) {
   const i = z.object({ student_id: uid, device_id: uid.nullable().optional(), how: z.enum(["RFID", "QR"]), direction: z.enum(["In", "Out"]), note: z.string().trim().max(120).optional() }).strict().parse(input);
-  if (!(await roster(inst)).items.some((r) => r.id === i.student_id && r.status === "Enrolled")) throw new HttpError(404, "Student not found.");
+  if ((await rosterStudent(inst, i.student_id))?.status !== "Enrolled") throw new HttpError(404, "Student not found.");
   if (i.device_id) { const d = check(await supabaseAdmin.from("rfid_devices").select("id").eq("id", i.device_id).eq("institution_id", inst).maybeSingle()); if (!d) throw new HttpError(404, "Reader not found."); }
   const card = check(await supabaseAdmin.from("student_cards").select("status").eq("student_id", i.student_id).maybeSingle()) as { status: string } | null;
   let result: "OK" | "Blocked" | "Duplicate" = "OK";
@@ -126,7 +126,7 @@ export async function pushAttendance(inst: string, actor?: string) {
 }
 export async function markException(inst: string, input: unknown, actor?: string) {
   const i = z.object({ student_id: uid, status: z.enum(["P", "A"]) }).strict().parse(input);
-  const s = (await roster(inst)).items.find((r) => r.id === i.student_id);
+  const s = await rosterStudent(inst, i.student_id);
   if (!s) throw new HttpError(404, "Student not found.");
   check(await supabaseAdmin.from("attendance_records").upsert({ institution_id: inst, student_id: i.student_id, section_id: s.section_id, att_date: istDate(), status: i.status, marked_by: actor ?? null, updated_at: new Date().toISOString() }, { onConflict: "student_id,att_date" }).select("id"));
   return { ok: true };
@@ -160,7 +160,7 @@ export async function listLeaves(inst: string) {
 export async function addStudentLeave(inst: string, input: unknown, actor?: string) {
   const i = z.object({ student_id: uid, leave_type: z.string().trim().min(2, "Enter the leave type.").max(40), from_date: iso, to_date: iso }).strict().parse(input);
   if (i.to_date < i.from_date) throw new HttpError(400, "The end date is before the start.");
-  if (!(await roster(inst)).items.some((r) => r.id === i.student_id)) throw new HttpError(404, "Student not found.");
+  if (!(await rosterStudent(inst, i.student_id))) throw new HttpError(404, "Student not found.");
   const days = nonSundays(i.from_date, i.to_date).length;
   if (!days) throw new HttpError(400, "Those dates are all Sundays.");
   const clash = check(await supabaseAdmin.from("student_leaves").select("id").eq("student_id", i.student_id).in("status", ["Pending", "Approved"]).lte("from_date", i.to_date).gte("to_date", i.from_date).limit(1)) as unknown[];
@@ -181,7 +181,7 @@ export async function decideLeave(inst: string, who: "student" | "staff", id: st
   if (status === "Approved") {
     const days = nonSundays(l.from_date, l.to_date).filter((d) => d <= istDate());
     if (days.length) {
-      const s = (await roster(inst)).items.find((r) => r.id === l.student_id);
+      const s = await rosterStudent(inst, l.student_id);
       const have = check(await supabaseAdmin.from("attendance_records").select("att_date, status").eq("student_id", l.student_id).in("att_date", days)) as { att_date: string; status: string }[];
       const keep = new Set(have.filter((h) => h.status !== "A").map((h) => h.att_date));
       const rows = days.filter((d) => !keep.has(d)).map((d) => ({ institution_id: inst, student_id: l.student_id, section_id: s?.section_id ?? null, att_date: d, status: "V", marked_by: actor ?? null }));

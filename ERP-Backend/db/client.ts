@@ -21,10 +21,15 @@ if (!supabaseUrl) {
 }
 
 import WebSocket from "ws";
+import { watchingFetch } from "../src/lib/write-watch";
+
+// drops cached sign-in data when an account, role or sign-in is changed (see lib/write-watch)
+const clientOptions = { fetch: watchingFetch() };
 
 // Public client for user-authenticated operations
 export const supabasePublic: SupabaseClient = createClient(supabaseUrl, supabaseAnonKey || "dummy-key", {
   auth: { autoRefreshToken: false, persistSession: false },
+  global: clientOptions,
   realtime: {
     transport: WebSocket as unknown as any,
   },
@@ -36,6 +41,7 @@ export const supabaseAdmin: SupabaseClient = createClient(
   supabaseServiceKey || supabaseAnonKey || "dummy-key",
   {
     auth: { autoRefreshToken: false, persistSession: false },
+    global: clientOptions,
     realtime: {
       transport: WebSocket as unknown as any,
     },

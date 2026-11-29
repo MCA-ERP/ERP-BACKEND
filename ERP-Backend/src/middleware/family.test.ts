@@ -10,6 +10,7 @@ vi.mock("../lib/permissions", () => ({ getRolePermissions: async () => [], getRo
 
 import { authGuard } from "./authGuard";
 import { FAMILY_ROLES, staffOnly } from "./rbacGuard";
+import { invalidate } from "../lib/cache-bus";
 
 async function run(url: string) {
   let out = "next";
@@ -41,6 +42,7 @@ describe("families and temporary passwords", () => {
   it("gives the first-administrator shortcut only to a confirmed email", async () => {
     process.env.SUPER_ADMIN_EMAILS = "boss@example.test";
     h.profile = null as never;
+    invalidate("profile"); // changed underneath the API, which would otherwise be noticed when the cache expires
     h.authUser = { id: "a", email: "boss@example.test" };
     expect(await run("/api/v1/auth/me")).toBe("403");
     h.authUser = { id: "a", email: "boss@example.test", email_confirmed_at: "2026-01-01" };
