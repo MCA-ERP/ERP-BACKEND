@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
+import { alertTitle, openAlerts } from "../school/gate-shared";
 import { HttpError } from "../../lib/http-error";
 import { convertEnquiry, formFee } from "../school/front-office.service";
 import { programmes, seatMatrix, createOffer } from "../school/admission-extra.service";
@@ -212,6 +213,7 @@ export async function notifications(inst: string, profile: string): Promise<{ it
   const R = new Set(((check(reads) ?? []) as { key: string }[]).map((r) => r.key));
   const items: Note[] = [];
   const add = (n: Omit<Note, "read">) => items.push({ ...n, read: R.has(n.key) });
+  for (const a of await openAlerts(inst)) add({ key: `alert:${a.id}`, tone: "bad", mark: "!", title: alertTitle(a), note: a.message, when: "Today", href: "/admissions" });
   const fresh = enquiries.filter((x) => x.status === "New" && x.created_at >= since).sort((a, b) => b.created_at.localeCompare(a.created_at));
   const web = fresh.filter((x) => x.source === "Website");
   const grouped = (list: Enq[], label: string, key: string, mark: string) => { if (list.length) add({ key: `${key}:${list.length}:${list[0].created_at.slice(0, 10)}`, tone: "info", mark, title: `${list.length} new ${label} ${list.length === 1 ? "enquiry" : "enquiries"}`, note: PRETTY([...new Set(list.map((x) => x.class_sought))]), when: istTime(list[0].created_at) === "00:00" ? "Today" : `${list[0].created_at.slice(0, 10) === now ? "Today" : "Yesterday"} ${istTime(list[0].created_at)}`, href: "/admissions/enquiries/admission-enquiry?tab=enquiry-list" }); };

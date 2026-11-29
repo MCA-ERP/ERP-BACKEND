@@ -10,6 +10,7 @@ import { transcribe as transcribeAudio } from "../admin/assist.service";
 import * as t from "../teacher/teacher.service";
 import * as m from "../teacher/teacher-me.service";
 import * as topbar from "../school/topbar.service";
+import { categoryGate } from "../school/role-category.service";
 
 /**
  * The HR portal. Only the HR role gets in; every handler works on the signed-in person's own school. The HR and Payroll
@@ -48,6 +49,9 @@ const self = any("employee_self_service");
 const staffing = any("hr_payroll");
 
 // ── dashboard, the sidebar badge, the bell and search ──
+// role categories (Staff Management > Roles & Permissions) can only narrow what this portal allows
+hrRouter.use(categoryGate("hr"));
+
 hrRouter.get("/me", h(({ inst, me, mods }) => p.me(inst, me, mods)));
 hrRouter.get("/overview", h(({ inst, mods }) => p.overview(inst, mods)));
 hrRouter.get("/notifications", h(({ inst, me, mods }) => p.notifications(inst, me, mods)));

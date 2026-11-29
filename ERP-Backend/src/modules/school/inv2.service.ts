@@ -5,6 +5,7 @@ import { HttpError } from "../../lib/http-error";
 import { roster, rosterStudent } from "./student-mgmt.service";
 import { items } from "./lib2.service";
 import { orders } from "./inv.service";
+import { giveBack, itemExtras, ready130, ready131, takeStock, withGst } from "./inv-shared";
 
 /** Inventory, part 2: vendor checks and scorecards, quotations, three-way invoice matching and the school store. */
 const uid = z.string().uuid();
@@ -75,16 +76,17 @@ export async function award(inst: string, rfqId: string, input: unknown) {
   if (q.total > 25000 && r.count < 3) throw new HttpError(409, "Purchases above ₹25,000 need at least three quotes.");
   if (!q.l1 && !i.reason) throw new HttpError(400, "Awarding to a vendor other than the lowest price needs a reason.");
   const po = check(await supabaseAdmin.from("inv_pos").insert({ institution_id: inst, supplier_id: q.supplier_id, delivery_by: new Date(Date.now() + q.delivery_days * 86400000).toISOString().slice(0, 10) }).select("id, code").single()) as { id: string; code: string };
-  check(await supabaseAdmin.from("inv_po_lines").insert({ po_id: po.id, item_id: r.item_id, qty: r.qty, price: q.unit_price }).select("po_id"));
+  const gst = (await ready131()) ? { gst_pct: (await itemExtras(inst)).get(r.item_id)?.gst_pct ?? 0 } : {};
+  check(await supabaseAdmin.from("inv_po_lines").insert({ po_id: po.id, item_id: r.item_id, qty: r.qty, price: q.unit_price, ...gst }).select("po_id"));
   check(await supabaseAdmin.from("inv_rfqs").update({ status: "Awarded", award_reason: i.reason ?? null, po_id: po.id }).eq("id", rfqId).eq("institution_id", inst).select("id")); return { po: po.code };
 }
 
 // ═════════════ three-way match ═════════════
 export async function bills(inst: string) {
-  const [b, o, g, gl] = await Promise.all([supabaseAdmin.from("inv_bills").select("id, po_id, bill_no, amount, billed_on, decision, pay_amount").eq("institution_id", inst).order("billed_on", { ascending: false }), orders(inst), supabaseAdmin.from("inv_grns").select("id, code, po_id").eq("institution_id", inst), supabaseAdmin.from("inv_grn_lines").select("grn_id, qty, price, g:grn_id!inner(institution_id)").eq("g.institution_id", inst)]);
-  const G = check(g) as { id: string; code: string; po_id: string | null }[]; const L = check(gl) as unknown as { grn_id: string; qty: number; price: number }[]; const ms = today().slice(0, 7);
+  const [b, o, g, gl] = await Promise.all([supabaseAdmin.from("inv_bills").select("id, po_id, bill_no, amount, billed_on, decision, pay_amount").eq("institution_id", inst).order("billed_on", { ascending: false }), orders(inst), supabaseAdmin.from("inv_grns").select("id, code, po_id").eq("institution_id", inst), supabaseAdmin.from("inv_grn_lines").select(`grn_id, qty, price${(await ready131()) ? ", gst_pct" : ""}, g:grn_id!inner(institution_id)`).eq("g.institution_id", inst)]);
+  const G = check(g) as { id: string; code: string; po_id: string | null }[]; const L = check(gl) as unknown as { grn_id: string; qty: number; price: number; gst_pct?: number }[]; const ms = today().slice(0, 7);
   const rows = (check(b) as { id: string; po_id: string; bill_no: string; amount: number; billed_on: string; decision: string; pay_amount: number | null }[]).map((x) => {
-    const po = o.items.find((y) => y.id === x.po_id); const gs = G.filter((y) => y.po_id === x.po_id); const received = L.filter((l) => gs.some((y) => y.id === l.grn_id)).reduce((n, l) => n + l.qty * l.price, 0); const ordered = po?.amount ?? 0;
+    const po = o.items.find((y) => y.id === x.po_id); const gs = G.filter((y) => y.po_id === x.po_id); const received = withGst(L.filter((l) => gs.some((y) => y.id === l.grn_id))); const ordered = po?.amount ?? 0;
     const result = received < ordered && x.amount > received ? "Quantity short" : x.amount !== ordered ? "Price differs" : received < ordered ? "Part order billed" : "Matched";
     return { id: x.id, po: po?.code ?? "", po_id: x.po_id, vendor: po?.supplier ?? "", grn: gs.map((y) => y.code).join(", ") || "—", bill_no: x.bill_no, ordered, received, billed: x.amount, result, decision: x.decision, billed_on: x.billed_on, pay_amount: x.pay_amount };
   });
@@ -121,9 +123,14 @@ export async function addStoreBill(inst: string, input: unknown) {
   for (const l of i.lines) if (it.get(l.item_id)!.in_stock < l.qty) throw new HttpError(409, `Only ${it.get(l.item_id)!.in_stock} of ${it.get(l.item_id)!.name} in stock.`);
   if (i.student_id && !(await rosterStudent(inst, i.student_id))) throw new HttpError(404, "Student not found.");
   const amount = i.lines.reduce((n, l) => n + l.qty * it.get(l.item_id)!.unit_price, 0);
-  const b = check(await supabaseAdmin.from("store_bills").insert({ institution_id: inst, student_id: i.student_id ?? null, amount, paid_by: i.paid_by, sold_at: i.sold_at, sold_on: today() }).select("id, code").single()) as { id: string; code: string };
-  check(await supabaseAdmin.from("store_bill_lines").insert(i.lines.map((l) => ({ bill_id: b.id, item_id: l.item_id, qty: l.qty, price: it.get(l.item_id)!.unit_price }))).select("bill_id"));
-  for (const l of i.lines) check(await supabaseAdmin.from("inv_items").update({ in_stock: it.get(l.item_id)!.in_stock - l.qty }).eq("id", l.item_id).eq("institution_id", inst).select("id"));
+  // goods handed over at the counter are collected at once; an app order waits to be handed over
+  const handed = i.sold_at === "Counter" && (await ready130()) ? { collected_on: today() } : {};
+  await takeStock(inst, i.lines);
+  let b: { id: string; code: string };
+  try {
+    b = check(await supabaseAdmin.from("store_bills").insert({ institution_id: inst, student_id: i.student_id ?? null, amount, paid_by: i.paid_by, sold_at: i.sold_at, sold_on: today(), ...handed }).select("id, code").single()) as { id: string; code: string };
+    check(await supabaseAdmin.from("store_bill_lines").insert(i.lines.map((l) => ({ bill_id: b.id, item_id: l.item_id, qty: l.qty, price: it.get(l.item_id)!.unit_price }))).select("bill_id"));
+  } catch (e) { await giveBack(inst, i.lines); throw e; }
   return { code: b.code, amount };
 }
 void one;

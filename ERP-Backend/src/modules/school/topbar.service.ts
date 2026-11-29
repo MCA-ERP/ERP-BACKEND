@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
+import { alertTitle, openAlerts } from "./gate-shared";
 import { safeSearch } from "../../lib/query";
 import { listSchoolAnnouncements } from "../admin/communication.service";
 
@@ -50,6 +51,7 @@ export async function notifications(inst: string, admin: boolean, parentDesk: bo
     admin ? supabaseAdmin.from("student_leaves").select("id", { count: "exact", head: true }).eq("institution_id", inst).eq("status", "Pending") : Promise.resolve({ count: 0 }),
     parentDesk ? supabaseAdmin.from("parent_requests").select("kind, req_type").eq("institution_id", inst).in("status", ["Pending", "Code sent", "Number verified", "Sent"]).limit(1000) : Promise.resolve({ data: [], error: null }),
   ]);
+  for (const a of await openAlerts(inst)) alerts.push({ key: `alert-${a.id}`, severity: "warning", title: alertTitle(a), detail: a.message, count: 1, href: "/school/visitors/emergency-register" });
   const unread = (ann as { read?: boolean; title?: string }[]).filter((a) => !a.read);
   if (unread.length) alerts.push({ key: "announcements", severity: "info", title: unread.length === 1 ? "New announcement" : `${unread.length} new announcements`, detail: unread[0].title ?? "From the platform team", count: unread.length, href: "/school" });
   const sl = (staffLeave as { count: number | null }).count ?? 0;

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
+import { alertTitle, openAlerts } from "../school/gate-shared";
 import { HttpError } from "../../lib/http-error";
 import { everyone, receipts } from "../school/fees2.service";
 import { dueIso, feeSettings, yearStart } from "../school/fees.service";
@@ -193,6 +194,7 @@ export async function notifications(inst: string, profile: string): Promise<{ it
   const R = new Set(((check(reads) ?? []) as { key: string }[]).map((r) => r.key));
   const items: Note[] = [];
   const add = (n: Omit<Note, "read">) => items.push({ ...n, read: R.has(n.key) });
+  for (const a of await openAlerts(inst)) add({ key: `alert:${a.id}`, tone: "bad", title: alertTitle(a), note: a.message, when: "Today", tab: "notifications" });
   const late = overdueInstalments(ov.detail);
   const term = ov.detail.flatMap((d) => d.terms).filter((t) => t.date < now && t.due > 0).map((t) => t.term).sort((x, y) => y - x)[0];
   if (late > 0) add({ key: `overdue:${now}:${late}`, tone: "bad", title: `${late} instalment${late === 1 ? "" : "s"} overdue`, note: `Term ${term} · late fee applies`, when: "Today", tab: "installment-dues" });

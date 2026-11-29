@@ -98,6 +98,8 @@ export async function remind(inst: string, input: unknown, actor?: string) {
 
 // ═════════════ fines ═════════════
 const FINE_ROLES: Record<string, string[]> = { Principal: ["Principal", "InstitutionAdmin"], "Vice Principal": ["VicePrincipal", "Principal", "InstitutionAdmin"], "School admin": ["InstitutionAdmin"], Accountant: ["Accountant", "Principal", "InstitutionAdmin"] };
+/** Whether this role may waive a fine under the school's "who can waive fines" rule. */
+export const mayWaive = (waiver: string, role: string) => (FINE_ROLES[waiver] ?? []).includes(role);
 export async function fines(inst: string) {
   const [rows, ro, set] = await Promise.all([supabaseAdmin.from("fee_fines").select("id, code, student_id, reason, days_late, amount, fined_on, status, mode, settled_on").eq("institution_id", inst).order("fined_on", { ascending: false }).order("code", { ascending: false }), roster(inst), feeSettings(inst)]);
   const k = new Map(ro.items.map((r) => [r.id, r]));
@@ -111,13 +113,17 @@ export async function addFine(inst: string, input: unknown, actor?: string) {
   if (!amount) throw new HttpError(400, "Enter the amount.");
   return check(await supabaseAdmin.from("fee_fines").insert({ institution_id: inst, student_id: i.student_id, reason: i.reason, days_late: i.days_late ?? 0, amount, created_by: actor ?? null }).select("id, code").single());
 }
-export async function settleFine(inst: string, id: string, input: unknown, role: string) {
+/** `desk`: the library desk settling its own fine, which carries its reason; the fee waiver rule is not asked. */
+export async function settleFine(inst: string, id: string, input: unknown, role: string, desk = false) {
   const i = z.object({ status: z.enum(["Paid", "Waived"]), mode: z.enum(["Cash", "UPI", "Card", "Cheque", "Bank"]).optional() }).strict().parse(input);
   const f = check(await supabaseAdmin.from("fee_fines").select("id, status").eq("id", id).eq("institution_id", inst).maybeSingle()) as { id: string; status: string } | null;
   if (!f) throw new HttpError(404, "Not found.");
   if (f.status !== "Unpaid") throw new HttpError(409, "That fine is already settled.");
-  if (i.status === "Waived") { const set = await feeSettings(inst); if (!(FINE_ROLES[set.fine_waiver] ?? []).includes(role)) throw new HttpError(403, `Only the ${set.fine_waiver} can waive fines.`); }
-  check(await supabaseAdmin.from("fee_fines").update({ status: i.status, mode: i.status === "Paid" ? i.mode ?? "Cash" : null, settled_on: today() }).eq("id", id).eq("institution_id", inst).select("id"));
+  if (i.status === "Waived" && !desk) { const set = await feeSettings(inst); if (!mayWaive(set.fine_waiver, role)) throw new HttpError(403, `Only the ${set.fine_waiver} can waive fines.`); }
+  const settled = { status: i.status, mode: i.status === "Paid" ? i.mode ?? "Cash" : null, settled_on: today() };
+  check(await supabaseAdmin.from("fee_fines").update(settled).eq("id", id).eq("institution_id", inst).select("id"));
+  // a library fine settled here is settled in the library too (the link exists from migration 128; before it there is nothing to update)
+  await supabaseAdmin.from("lib_fines").update(settled).eq("institution_id", inst).eq("fee_fine_id", id);
   return { ok: true };
 }
 

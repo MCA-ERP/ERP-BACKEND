@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import { supabaseAdmin } from "../../db/client";
 
 // secrets by any name containing them; identity, bank and statutory numbers by their exact field name
-const SENSITIVE_KEYS = /pass(word)?|secret|token|api[_-]?key|^(pan|aadhaar|aadhaar_last4|bank_account|account_number|debit_account|ifsc|uan|esi_no)$/i;
+const SENSITIVE_KEYS = /pass(word)?|secret|token|api[_-]?key|^(pan|aadhaar|aadhaar_last4|bank_account|account_number|debit_account|ifsc|uan|esi_no|id_last4)$/i;
 
 export function redact(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(redact);

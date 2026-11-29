@@ -13,6 +13,7 @@ import { feeSettings } from "../school/fees.service";
 import { roster } from "../school/student-mgmt.service";
 import { raiseTicket } from "../teacher/teacher.service";
 import { saved } from "../school/tr-columns";
+import { alertTitle, openAlerts } from "../school/gate-shared";
 
 /**
  * The Transport portal's own reads and writes: dashboard, notifications, settings (read only), messages to parents,
@@ -248,6 +249,7 @@ export async function notifications(inst: string, profile: string): Promise<{ it
   const R = new Set(((check(reads) ?? []) as { key: string }[]).map((x) => x.key));
   const items: Note[] = [];
   const add = (n: Omit<Note, "read">) => items.push({ ...n, key: n.key.slice(0, 120), read: R.has(n.key.slice(0, 120)) });
+  for (const a of await openAlerts(inst, "transport")) add({ key: `alert:${a.id}`, tone: "bad", mark: "!", title: alertTitle(a), note: a.message, when: `Today ${istTime(a.raised_at)}`, href: `${BASE}/dashboard/transport-dashboard?tab=notifications` });
   for (const c of lv.routes.filter((x) => x.state === "Delayed")) {
     add({ key: `delay:${now}:${lv.type}:${c.route}`, tone: "bad", mark: "!", title: `${c.route} running ${c.late} minutes late`, note: `${c.vehicle || c.reg_no || "No vehicle"} · ${lv.type === "Morning" ? "morning pickup" : "afternoon drop"}`, when: c.started ? `Today ${c.started}` : "Today", href: `${BASE}/tracking/trip-tracking?tab=live-trips` });
   }

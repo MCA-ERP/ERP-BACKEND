@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
+import { alertTitle, openAlerts } from "../school/gate-shared";
 import { HttpError } from "../../lib/http-error";
 import { assertHrMayChange } from "../school/protected-staff";
 import { directory } from "../school/hr.service";
@@ -105,6 +106,7 @@ export async function notifications(inst: string, profile: string, mods: string[
   };
   if (pay[status]) list.push({ key: `hr-pay:${month}:${status}`, mark: "₹", tone: "info", title: `${monthLabel(month)}: ${pay[status][0]}`, detail: pay[status][1], href: pay[status][2] });
   if (due && due.soon + due.overdue > 0) list.push({ key: `hr-compliance:${due.soon}:${due.overdue}`, mark: "!", tone: due.overdue ? "bad" : "warn", title: due.overdue ? `${plural(due.overdue, "statutory item")} overdue` : `${plural(due.soon, "statutory item")} due in 14 days`, detail: "See the Compliance Calendar", href: "/hr/dashboard/hr-dashboard?tab=compliance-calendar" });
+  for (const a of await openAlerts(inst)) list.unshift({ key: `alert:${a.id}`, mark: "!", tone: "bad", title: alertTitle(a), detail: a.message, href: "/hr" });
   const seen = new Set((check(await supabaseAdmin.from("staff_notification_reads").select("key").eq("profile_id", profile).limit(5000)) as { key: string }[]).map((x) => x.key));
   const items = list.map((i) => ({ ...i, read: seen.has(i.key) }));
   return { items, total: items.filter((i) => !i.read).length };

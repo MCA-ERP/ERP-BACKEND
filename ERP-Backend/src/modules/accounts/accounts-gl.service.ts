@@ -3,6 +3,7 @@ import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
 import { yearStart } from "../school/fees.service";
+import { storeMoney } from "../school/store-money";
 
 /**
  * Books of account. Receipts, fines, refunds, expenses and paid claims post to the books from their own records, so a number can
@@ -29,7 +30,7 @@ const INCOME_OF: Record<string, string> = { fees: "4101", transport: "4201", hos
 const book = (mode: string | null) => (mode === "Cash" ? CASH : BANK);
 
 export interface Account { code: string; name: string; grp: Group; opening: number }
-export interface Voucher { voucher: string; date: string; narration: string; source: "Receipts" | "Fines" | "Refunds" | "Expenses" | "Claims" | "Manual"; lines: { code: string; dr: number; cr: number }[]; manual_id?: string }
+export interface Voucher { voucher: string; date: string; narration: string; source: "Receipts" | "Fines" | "Refunds" | "Expenses" | "Claims" | "Store" | "Manual"; lines: { code: string; dr: number; cr: number }[]; manual_id?: string }
 
 async function accountList(inst: string): Promise<Account[]> {
   const load = async () => check(await supabaseAdmin.from("acc_accounts").select("code, name, grp, opening").eq("institution_id", inst).order("code")) as { code: string; name: string; grp: Group; opening: number }[];
@@ -71,12 +72,17 @@ async function vouchers(inst: string, accounts: Account[]): Promise<Voucher[]> {
     const lines = [{ code: d.acc, dr: gross - d.concession, cr: 0 }, ...(d.concession ? [{ code: CONCESSION, dr: d.concession, cr: 0 }] : []), ...[...d.income.entries()].map(([code, v]) => ({ code, dr: 0, cr: v }))];
     out.push({ voucher: `RCPT-${d.date.replace(/-/g, "")}-${d.acc === CASH ? "CASH" : "BANK"}`, date: d.date, narration: `Fee receipts · ${d.n} receipt${d.n === 1 ? "" : "s"} · ${d.acc === CASH ? "cash" : "bank"}`, source: "Receipts", lines });
   }
-  for (const f of check(fines) as { code: string; amount: number; mode: string | null; settled_on: string | null; reason: string }[]) out.push({ voucher: f.code, date: f.settled_on ?? today(), narration: `Fine · ${f.reason}`, source: "Fines", lines: [{ code: book(f.mode), dr: f.amount, cr: 0 }, { code: "4901", dr: 0, cr: f.amount }] });
+  for (const f of check(fines) as { code: string; amount: number; mode: string | null; settled_on: string | null; reason: string }[]) out.push({ voucher: f.code, date: f.settled_on ?? today(), narration: `Fine · ${f.reason}`, source: "Fines", lines: [{ code: book(f.mode), dr: f.amount, cr: 0 }, { code: /^library fine/i.test(f.reason) ? "4902" : "4901", dr: 0, cr: f.amount }] });
+  // library fines collected from staff have no Fee & Finance fine of their own (students' do, above)
+  const staffLib = await supabaseAdmin.from("lib_fines").select("code, amount, mode, settled_on, reason").eq("institution_id", inst).eq("status", "Paid").is("fee_fine_id", null).not("mode", "is", null).limit(5000);
+  for (const f of (staffLib.error ? [] : staffLib.data ?? []) as { code: string; amount: number; mode: string | null; settled_on: string | null; reason: string }[]) out.push({ voucher: f.code, date: f.settled_on ?? today(), narration: `Library fine · ${f.reason}`, source: "Fines", lines: [{ code: book(f.mode), dr: f.amount, cr: 0 }, { code: "4902", dr: 0, cr: f.amount }] });
   for (const r of check(refunds) as { code: string; amount: number; paid_on: string | null; reason: string }[]) out.push({ voucher: r.code, date: r.paid_on ?? today(), narration: `Refund · ${r.reason}`, source: "Refunds", lines: [{ code: "4101", dr: r.amount, cr: 0 }, { code: BANK, dr: 0, cr: r.amount }] });
   const byName = new Map(accounts.filter((a) => a.grp === "Expenses").map((a) => [a.name.toLowerCase(), a.code]));
+  if (!byName.has("store purchases")) byName.set("store purchases", "5503"); // bills raised by goods receipts
   for (const e of check(exps) as unknown as { voucher: string; amount: number; mode: string | null; spent_on: string; paid_to: string; cat: { name: string } | { name: string }[] | null }[]) { const cat = one(e.cat)?.name ?? ""; out.push({ voucher: e.voucher, date: e.spent_on, narration: `${e.paid_to}${cat ? ` · ${cat}` : ""}`, source: "Expenses", lines: [{ code: byName.get(cat.toLowerCase()) ?? OTHER_EXP, dr: e.amount, cr: 0 }, { code: book(e.mode), dr: 0, cr: e.amount }] }); }
   for (const c of check(claims) as { code: string; amount: number; paid_on: string | null; ctype: string }[]) out.push({ voucher: c.code, date: c.paid_on ?? today(), narration: `Staff claim · ${c.ctype}`, source: "Claims", lines: [{ code: OTHER_EXP, dr: c.amount, cr: 0 }, { code: BANK, dr: 0, cr: c.amount }] });
   for (const m of check(manual) as { id: string; voucher: string; entry_date: string; narration: string; amount: number; debit_code: string; credit_code: string }[]) out.push({ voucher: m.voucher, date: m.entry_date, narration: m.narration, source: "Manual", manual_id: m.id, lines: [{ code: m.debit_code, dr: Number(m.amount), cr: 0 }, { code: m.credit_code, dr: 0, cr: Number(m.amount) }] });
+  for (const y of await storeMoney(inst)) out.push({ voucher: y.voucher, date: y.date, narration: y.narration, source: "Store", lines: y.refund ? [{ code: "4401", dr: y.amount, cr: 0 }, { code: book(y.mode), dr: 0, cr: y.amount }] : [{ code: book(y.mode), dr: y.amount, cr: 0 }, { code: "4401", dr: 0, cr: y.amount }] });
   return out.sort((a, b) => (a.date === b.date ? (a.voucher < b.voucher ? -1 : 1) : a.date < b.date ? -1 : 1));
 }
 

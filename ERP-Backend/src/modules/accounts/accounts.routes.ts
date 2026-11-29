@@ -17,6 +17,7 @@ import * as pay from "../school/pay.service";
 import * as pay2 from "../school/pay2.service";
 import * as t from "../teacher/teacher.service";
 import * as m from "../teacher/teacher-me.service";
+import { categoryGate } from "../school/role-category.service";
 
 /** The Accounts (Fee & Finance) portal. Only the Accountant role gets in; every handler works on the signed-in accountant's own school. */
 export const accountsRouter = Router();
@@ -52,6 +53,9 @@ const self = any("employee_self_service");
 const hrGate = any("hr_payroll", "payroll");
 
 // ── finance dashboard ──
+// role categories (Staff Management > Roles & Permissions) can only narrow what this portal allows
+accountsRouter.use(categoryGate("accounts"));
+
 accountsRouter.get("/me", h(({ inst, me }) => a.me(inst, me)));
 accountsRouter.get("/overview", h(({ inst }) => a.overview(inst)));
 accountsRouter.get("/leadership", h(({ inst }) => a.leadership(inst)));

@@ -11,6 +11,7 @@ import { transportChat } from "./transport-assist";
 import { transcribe as transcribeAudio } from "../admin/assist.service";
 import * as t from "../teacher/teacher.service";
 import * as m from "../teacher/teacher-me.service";
+import { categoryGate } from "../school/role-category.service";
 
 /**
  * The Transport portal. Only the Transport Manager gets in; every handler works on the signed-in person's own school.
@@ -50,6 +51,9 @@ const any = (...codes: string[]) => (req: Request, res: Response, next: NextFunc
 const self = any("employee_self_service");
 
 // ── dashboard, the sidebar badge, the bell and search ──
+// role categories (Staff Management > Roles & Permissions) can only narrow what this portal allows
+transportRouter.use(categoryGate("transport"));
+
 transportRouter.get("/me", h(({ inst, me }) => p.me(inst, me)));
 transportRouter.get("/dashboard", h(({ inst }) => p.dashboard(inst)));
 transportRouter.get("/notifications", h(({ inst, me }) => p.notifications(inst, me)));

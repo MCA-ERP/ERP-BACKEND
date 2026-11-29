@@ -6,6 +6,7 @@ import { roster } from "./student-mgmt.service";
 import { staffList } from "./attendance2.service";
 import { everyone } from "./fees2.service";
 import { feeSettings, yearStart } from "./fees.service";
+import { billHold, storeMoney } from "./store-money";
 
 /** Fees, part 3: expenses, the ledger, reports, Tally, canteen wallet, dashboards, insights and reminders. */
 const uid = z.string().uuid();
@@ -66,6 +67,8 @@ export async function decideExpense(inst: string, id: string, input: unknown, ro
   if (x.status !== "Pending") throw new HttpError(409, "That was already decided.");
   const need = one(x.cat)?.approver ?? "Accountant";
   if (!(APPROVER_ROLES[need] ?? BIG).includes(role)) throw new HttpError(403, `Only the ${need} can decide this expense.`);
+  // a supplier bill held at the store's invoice matching is not paid until the store releases it
+  if (status === "Approved") { const held = await billHold(inst, id); if (held) throw new HttpError(409, held); }
   check(await supabaseAdmin.from("fee_expenses").update({ status, decided_on: today() }).eq("id", id).eq("institution_id", inst).select("id"));
   return { ok: true };
 }
@@ -87,6 +90,7 @@ export async function entries(inst: string): Promise<Entry[]> {
   for (const y of check(r) as { code: string; amount: number; paid_on: string | null; reason: string }[]) out.push({ date: y.paid_on ?? today(), voucher: y.code, account: "Fee refund", narration: y.reason, debit: y.amount, credit: 0, book: "Bank book", kind: "Payment", mode: "Bank", status: "Posted" });
   for (const y of check(x) as unknown as { voucher: string; amount: number; mode: string | null; spent_on: string; paid_to: string; cat: { name: string } | { name: string }[] | null }[]) out.push({ date: y.spent_on, voucher: y.voucher, account: one(y.cat)?.name ?? "Expense", narration: y.paid_to, debit: y.amount, credit: 0, book: bookOf(y.mode), kind: "Payment", mode: y.mode ?? "Bank", status: "Posted" });
   for (const y of check(cl) as { code: string; amount: number; paid_on: string | null; ctype: string }[]) out.push({ date: y.paid_on ?? today(), voucher: y.code, account: "Staff claims", narration: y.ctype, debit: y.amount, credit: 0, book: "Bank book", kind: "Payment", mode: "Bank", status: "Posted" });
+  for (const y of await storeMoney(inst)) out.push({ date: y.date, voucher: y.voucher, account: "Store sales", narration: y.narration, debit: y.refund ? y.amount : 0, credit: y.refund ? 0 : y.amount, book: bookOf(y.mode), kind: y.refund ? "Payment" : "Receipt", mode: y.mode, status: "Posted" });
   return out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.voucher < b.voucher ? 1 : -1));
 }
 export async function ledger(inst: string, book?: string) {

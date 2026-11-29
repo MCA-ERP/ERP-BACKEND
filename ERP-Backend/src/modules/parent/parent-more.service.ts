@@ -6,6 +6,8 @@ import { HttpError } from "../../lib/http-error";
 import { createOrder, razorpayConfigured, verifyCheckoutSignature } from "../../lib/razorpay";
 import { addConcession, feeSettings, schedule } from "../school/fees.service";
 import { getAttSettings } from "../school/timetable.service";
+import { moveStock, ready130, ready131 } from "../school/inv-shared";
+import { parentCollect } from "../school/store-money";
 import { one } from "../teacher/teacher.service";
 import { childOf, family, today, type Child } from "./parent-core";
 
@@ -149,23 +151,23 @@ export async function feeStructure(inst: string, me: string, studentId?: unknown
 // ═════════════ school store: uniforms and books, paid online ═════════════
 const STORE = /uniform|book|stationery/i;
 async function storeItems(inst: string) {
-  const rows = (check(await supabaseAdmin.from("inv_items").select("id, name, in_stock, unit_price, inv_categories:category_id(name, status)").eq("institution_id", inst).gt("unit_price", 0).order("name").limit(500)) ?? []) as unknown as { id: string; name: string; in_stock: number; unit_price: number; inv_categories: { name: string; status: string } | { name: string; status: string }[] | null }[];
+  const rows = (check(await supabaseAdmin.from("inv_items").select(`id, name, in_stock, unit_price${(await ready131()) ? ", size" : ""}, inv_categories:category_id(name, status)`).eq("institution_id", inst).gt("unit_price", 0).order("name").limit(500)) ?? []) as unknown as { id: string; name: string; in_stock: number; unit_price: number; size?: string; inv_categories: { name: string; status: string } | { name: string; status: string }[] | null }[];
   return rows.filter((r) => { const c = one(r.inv_categories); return !!c && c.status === "Active" && STORE.test(c.name); })
-    .map((r) => ({ id: r.id, name: r.name, category: one(r.inv_categories)!.name, price: r.unit_price, in_stock: r.in_stock > 0, size: /(?:size\s*)?\b(\d{2}|XS|S|M|L|XL|XXL)\s*$/.exec(r.name)?.[1] ?? "" }));
+    .map((r) => ({ id: r.id, name: r.size ? `${r.name} · ${r.size}` : r.name, category: one(r.inv_categories)!.name, price: r.unit_price, in_stock: r.in_stock > 0, size: r.size || (/(?:size\s*)?\b(\d{2}|XS|S|M|L|XL|XXL)\s*$/.exec(r.name)?.[1] ?? "") }));
 }
 export async function store(inst: string, me: string, studentId?: unknown) {
   const { child } = await childOf(inst, me, studentId);
   const [items, bills, ready] = await Promise.all([
     storeItems(inst),
-    supabaseAdmin.from("store_bills").select("id, code, amount, sold_on, sold_at").eq("institution_id", inst).eq("student_id", child.id).order("sold_on", { ascending: false }).limit(100),
+    supabaseAdmin.from("store_bills").select(`id, code, amount, sold_on, sold_at${(await ready130()) ? ", collected_on" : ""}${(await ready131()) ? ", ready_on" : ""}`).eq("institution_id", inst).eq("student_id", child.id).order("sold_on", { ascending: false }).limit(100),
     supabaseAdmin.from("parent_store_orders").select("id").eq("institution_id", inst).limit(1),
   ]);
-  const B = (check(bills) ?? []) as { id: string; code: string; amount: number; sold_on: string; sold_at: string }[];
+  const B = (check(bills) ?? []) as unknown as { id: string; code: string; amount: number; sold_on: string; sold_at: string; collected_on?: string | null; ready_on?: string | null }[];
   const lines = (B.length ? check(await supabaseAdmin.from("store_bill_lines").select("bill_id, qty, inv_items:item_id(name)").in("bill_id", B.map((b) => b.id))) : []) as unknown as { bill_id: string; qty: number; inv_items: { name: string } | { name: string }[] | null }[];
   if (ready.error && !notThere(ready.error)) check(ready);
   return {
     student: { id: child.id, name: child.name, first_name: child.first_name }, online: razorpayConfigured() && !ready.error, items,
-    orders: B.map((b) => ({ id: b.id, code: b.code, date: b.sold_on, amount: b.amount, where: b.sold_at, items: lines.filter((l) => l.bill_id === b.id).map((l) => `${one(l.inv_items)?.name ?? "Item"}${l.qty > 1 ? ` × ${l.qty}` : ""}`).join(", ") })),
+    orders: B.map((b) => ({ id: b.id, code: b.code, date: b.sold_on, amount: b.amount, where: b.sold_at, collect: parentCollect(b), items: lines.filter((l) => l.bill_id === b.id).map((l) => `${one(l.inv_items)?.name ?? "Item"}${l.qty > 1 ? ` × ${l.qty}` : ""}`).join(", ") })),
   };
 }
 export async function storeOrder(inst: string, me: string, input: unknown) {
@@ -190,8 +192,8 @@ async function settle(orderId: string, paymentId: string): Promise<boolean> {
   if (!row) return !!check(await supabaseAdmin.from("parent_store_orders").select("id").eq("order_id", orderId).maybeSingle());
   const bill = check(await supabaseAdmin.from("store_bills").insert({ institution_id: row.institution_id, student_id: row.student_id, amount: row.amount, paid_by: "Online", sold_at: "Parent app", sold_on: today() }).select("id").single()) as { id: string };
   check(await supabaseAdmin.from("store_bill_lines").insert({ bill_id: bill.id, item_id: row.item_id, qty: 1, price: row.amount }).select("bill_id"));
-  const item = check(await supabaseAdmin.from("inv_items").select("in_stock").eq("id", row.item_id).eq("institution_id", row.institution_id).maybeSingle()) as { in_stock: number } | null;
-  if (item) check(await supabaseAdmin.from("inv_items").update({ in_stock: Math.max(0, item.in_stock - 1) }).eq("id", row.item_id).eq("institution_id", row.institution_id).select("id"));
+  // the money is already taken: if the counter sold the last one meanwhile, the bill stands and the store sees the order
+  await moveStock(row.institution_id, row.item_id, -1).catch((e) => console.error("School store stock not reduced:", orderId, e instanceof Error ? e.message : e));
   check(await supabaseAdmin.from("parent_store_orders").update({ bill_id: bill.id }).eq("id", row.id).select("id"));
   return true;
 }

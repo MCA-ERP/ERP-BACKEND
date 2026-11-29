@@ -7,6 +7,7 @@ import { roster, rosterStudent } from "./student-mgmt.service";
 import { staffList } from "./attendance2.service";
 import { allocations, mealPlans, rooms } from "./hostel.service";
 import { payments } from "./fees.service";
+import { passNotice, tellParents } from "./gate-shared";
 
 /** Hostel complaints, fees and canteen; day-scholar menu; visitors, gate passes and incidents; student health. */
 const uid = z.string().uuid();
@@ -136,10 +137,26 @@ export async function addGatePass(inst: string, input: unknown) {
   if ((check(await supabaseAdmin.from("gate_passes").select("id").eq("institution_id", inst).eq("code", code)) as unknown[]).length) throw new HttpError(409, "That pass number is used.");
   return check(await supabaseAdmin.from("gate_passes").insert({ institution_id: inst, code, for_kind: i.for_kind, person_ref: i.person_id, name: p.name, class_dept: p.dept, reason: i.reason, out_at: i.out_at ?? null, picked_up_by: i.picked_up_by ?? "", pass_date: i.pass_date ?? today() }).select("id, code").single());
 }
-export async function gatePassAction(inst: string, id: string, input: unknown) {
+/** `actor` is the signed-in person deciding; nobody decides their own staff pass. */
+export async function gatePassAction(inst: string, id: string, input: unknown, actor?: string) {
   const { action } = z.object({ action: z.enum(["approve", "reject", "left", "returned"]) }).strict().parse(input);
-  if (action === "approve") return upd("gate_passes", inst, id, { status: "Expected" }, { status: "Pending approval" }); if (action === "reject") return upd("gate_passes", inst, id, { status: "Rejected" }, { status: "Pending approval" });
-  if (action === "left") return upd("gate_passes", inst, id, { status: "Left", out_at: nowHm() }, { status: "Expected" }); return upd("gate_passes", inst, id, { status: "Returned" }, { status: "Left" });
+  const at = nowHm();
+  const deciding = action === "approve" || action === "reject";
+  if (deciding && actor) {
+    const own = check(await supabaseAdmin.from("gate_passes").select("for_kind, person_ref").eq("id", id).eq("institution_id", inst).maybeSingle()) as { for_kind: string; person_ref: string | null } | null;
+    if (own?.for_kind === "Staff" && own.person_ref === actor) throw new HttpError(403, "Someone else has to decide your own gate pass.");
+  }
+  const done = action === "approve" ? await upd("gate_passes", inst, id, { status: "Expected" }, { status: "Pending approval" })
+    : action === "reject" ? await upd("gate_passes", inst, id, { status: "Rejected" }, { status: "Pending approval" })
+    : action === "left" ? await upd("gate_passes", inst, id, { status: "Left", out_at: at }, { status: "Expected" })
+    : await upd("gate_passes", inst, id, { status: "Returned" }, { status: "Left" });
+  // who decided is shown at the gate; the column comes with migration 127, so a failure here changes nothing
+  if (deciding && actor) await supabaseAdmin.from("gate_passes").update({ decided_by: actor, decided_at: new Date().toISOString() }).eq("id", id).eq("institution_id", inst);
+  // a student's parents hear about it whichever desk acted
+  const p = check(await supabaseAdmin.from("gate_passes").select("code, for_kind, person_ref, name, picked_up_by").eq("id", id).eq("institution_id", inst).maybeSingle()) as { code: string; for_kind: string; person_ref: string | null; name: string; picked_up_by: string } | null;
+  const note = p?.for_kind === "Student" && p.person_ref ? passNotice(action, p, at) : null;
+  if (note) await tellParents(inst, p!.person_ref!, note[0], note[1]);
+  return done;
 }
 
 // ═════════════ incidents and emergency contacts ═════════════
