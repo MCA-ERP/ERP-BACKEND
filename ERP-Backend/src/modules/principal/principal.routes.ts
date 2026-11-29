@@ -9,6 +9,7 @@ import * as rv from "./principal-reviews.service";
 import * as t from "../teacher/teacher.service";
 import * as m from "../teacher/teacher-me.service";
 import * as topbar from "../school/topbar.service";
+import { categoryGate } from "../school/role-category.service";
 
 /** The Principal portal. Only the Principal gets in; every handler works on the signed-in person's own school. */
 export const principalRouter = Router();
@@ -36,6 +37,9 @@ const self = (req: Request, res: Response, next: NextFunction) => {
 };
 
 // ── dashboard, the sidebar badge and the bell ──
+// role categories (Staff Management > Roles & Permissions) can only narrow what this portal allows
+principalRouter.use(categoryGate("principal"));
+
 principalRouter.get("/years", h(({ inst }) => p.years(inst).then((items) => ({ items }))));
 principalRouter.get("/me", h(({ inst, me, mods }) => p.me(inst, me, mods)));
 principalRouter.get("/overview", h(({ inst, me, mods, req }) => {

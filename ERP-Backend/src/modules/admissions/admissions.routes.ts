@@ -13,6 +13,7 @@ import { admissionsChat } from "./admissions-assist";
 import { transcribe as transcribeAudio } from "../admin/assist.service";
 import * as t from "../teacher/teacher.service";
 import * as m from "../teacher/teacher-me.service";
+import { categoryGate } from "../school/role-category.service";
 
 /** The Admissions portal. Only the Admissions Head gets in; every handler works on the signed-in person's own school. */
 export const admissionsRouter = Router();
@@ -51,6 +52,9 @@ const fees = (req: Request, res: Response, next: NextFunction) => {
 };
 
 // ── dashboard ──
+// role categories (Staff Management > Roles & Permissions) can only narrow what this portal allows
+admissionsRouter.use(categoryGate("admissions"));
+
 admissionsRouter.get("/me", h(({ inst, me }) => a.me(inst, me)));
 admissionsRouter.get("/steps", h(({ inst }) => a.steps(inst)));
 admissionsRouter.get("/overview", h(({ inst }) => a.overview(inst)));

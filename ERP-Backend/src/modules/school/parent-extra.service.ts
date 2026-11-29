@@ -55,9 +55,47 @@ export async function addRequest(inst: string, body: unknown, actor?: string) {
   return check(await supabaseAdmin.from("parent_requests").insert({ institution_id: inst, kind: i.kind, guardian_id: i.guardian_id, student_id: i.student_id || null, req_type: i.req_type || null, details, current_number: i.kind === "mobile" ? g.phone : null, new_number: i.kind === "mobile" ? i.new_number : null, reason: i.reason || null, status: FIRST[i.kind], created_by: actor ?? null }).select("id, code").single());
 }
 
+// ═════════════ a parent asking for a child to be linked ═════════════
+/** The parent app writes "child's name · admission no. X · class". */
+export function parseLink(details: string) {
+  const m = details.match(/^(.+?) · admission no\. (.+?) · [^·]+$/);
+  return m ? { name: m[1].trim(), admission_no: m[2].trim() } : null;
+}
+const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{M}]+/u).filter(Boolean);
+/** The name the parent gave must start the way the record does ("Navya Sri" for "Navya Sri Nowduri"). */
+export function sameChild(asked: string, onRecord: string): boolean {
+  const a = words(asked).join(""); const b = words(onRecord);
+  // a record that begins with an initial needs the next word to agree as well
+  return !!a && !!b.length && a.startsWith(b[0].length > 2 ? b[0] : b.slice(0, 2).join(""));
+}
+/** Which relation a newly linked guardian gets: the one they already have for a child, unless this child has it taken. */
+export function linkRelation(mine: string[], childs: string[]): string {
+  const had = mine.find((x) => x);
+  return had && !(["Father", "Mother"].includes(had) && childs.includes(had)) ? had : "Guardian";
+}
+/** Links the child named in the request to the parent who sent it, and says which student it was. */
+async function linkChild(inst: string, guardianId: string, details: string): Promise<string> {
+  const asked = parseLink(details);
+  if (!asked) throw new HttpError(409, "This request has no admission number to link. Reject it and add the guardian on the student's record.");
+  const found = check(await supabaseAdmin.from("students").select("id, first_name, last_name").eq("institution_id", inst).is("deleted_at", null).ilike("registration_no", asked.admission_no.replace(/[%_\\]/g, "\\$&")).limit(2)) as { id: string; first_name: string; last_name: string }[];
+  if (found.length !== 1) throw new HttpError(409, `No student has admission no. ${asked.admission_no}. Check it with the parent, then reject this request.`);
+  const child = found[0]; const full = `${child.first_name} ${child.last_name}`.trim();
+  if (!sameChild(asked.name, full)) throw new HttpError(409, `Admission no. ${asked.admission_no} belongs to ${full}, not ${asked.name}. Check with the parent before linking.`);
+  const [own, theirs] = await Promise.all([
+    supabaseAdmin.from("student_guardians").select("relation").eq("guardian_id", guardianId).limit(20),
+    supabaseAdmin.from("student_guardians").select("guardian_id, relation").eq("student_id", child.id).limit(20),
+  ]);
+  const links = check(theirs) as { guardian_id: string; relation: string }[];
+  if (!links.some((l) => l.guardian_id === guardianId)) {
+    // pickup rights stay off until the school sets them on the student's record
+    check(await supabaseAdmin.from("student_guardians").insert({ student_id: child.id, guardian_id: guardianId, relation: linkRelation((check(own) as { relation: string }[]).map((x) => x.relation), links.map((l) => l.relation)), is_primary_contact: !links.length, can_pick_up: false }).select("student_id"));
+  }
+  return child.id;
+}
+
 export async function setRequestStatus(inst: string, id: string, body: unknown) {
   const { status } = z.object({ status: z.string() }).strict().parse(body);
-  const r = check(await supabaseAdmin.from("parent_requests").select("id, kind, status, guardian_id, new_number").eq("id", id).eq("institution_id", inst).maybeSingle()) as { id: string; kind: string; status: string; guardian_id: string; new_number: string | null } | null;
+  const r = check(await supabaseAdmin.from("parent_requests").select("id, kind, status, guardian_id, new_number, req_type, details").eq("id", id).eq("institution_id", inst).maybeSingle()) as { id: string; kind: string; status: string; guardian_id: string; new_number: string | null; req_type: string | null; details: string } | null;
   if (!r) throw new HttpError(404, "Request not found.");
   if (!RK[r.kind].includes(status)) throw new HttpError(400, "That status is not available for this request.");
   if (["Approved", "Rejected", "Declined", "Booked", "Pass issued"].includes(r.status)) throw new HttpError(409, "This request is already closed.");
@@ -71,7 +109,9 @@ export async function setRequestStatus(inst: string, id: string, body: unknown) 
     }
     void order;
   }
-  check(await supabaseAdmin.from("parent_requests").update({ status }).eq("id", id).eq("institution_id", inst).select("id"));
+  // approving a "Link child" request is what links the child; if that cannot be done the request stays open
+  const linked = status === "Approved" && r.kind === "other" && r.req_type === "Link child" ? await linkChild(inst, r.guardian_id, r.details) : null;
+  check(await supabaseAdmin.from("parent_requests").update({ status, ...(linked ? { student_id: linked } : {}) }).eq("id", id).eq("institution_id", inst).select("id"));
   return { ok: true };
 }
 

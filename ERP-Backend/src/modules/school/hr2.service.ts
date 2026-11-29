@@ -76,7 +76,7 @@ export async function designationsFromStaff(inst: string) {
 
 // ═════════════ registration ═════════════
 const ROLES = ["Faculty", "ClassTeacher", "Accountant", "Librarian", "Receptionist", "SchoolNurse", "Counsellor", "TransportManager", "MessManager", "StoreIncharge", "ExamCoordinator", "HR", "Registrar", "AdmissionsHead", "FrontOfficeSecurity", "Principal"] as const;
-const roleFor = (type: string, designation: string) => (/^(principal|head ?master|head ?mistress)\b/i.test(designation.trim()) ? "Principal" : /^(hr\b|human resource)/i.test(designation.trim()) ? "HR" : type === "Teaching" ? "Faculty" : /transport\s*(manager|head|in-?charge)/i.test(designation) ? "TransportManager" : /accountant/i.test(designation) ? "Accountant" : /librarian/i.test(designation) ? "Librarian" : /nurse/i.test(designation) ? "SchoolNurse" : /counsel/i.test(designation) ? "Counsellor" : /admission/i.test(designation) ? "AdmissionsHead" : /registrar/i.test(designation) ? "Registrar" : "Receptionist");
+const roleFor = (type: string, designation: string) => (/^(principal|head ?master|head ?mistress)\b/i.test(designation.trim()) ? "Principal" : /^(hr\b|human resource)/i.test(designation.trim()) ? "HR" : type === "Teaching" ? "Faculty" : /transport\s*(manager|head|in-?charge)/i.test(designation) ? "TransportManager" : /accountant/i.test(designation) ? "Accountant" : /librarian/i.test(designation) ? "Librarian" : /nurse/i.test(designation) ? "SchoolNurse" : /counsel/i.test(designation) ? "Counsellor" : /admission/i.test(designation) ? "AdmissionsHead" : /registrar/i.test(designation) ? "Registrar" : /front\s*office\s*(&|and)\s*security|security\s*(desk|officer|supervisor|in-?charge)/i.test(designation) ? "FrontOfficeSecurity" : "Receptionist");
 const typeFor = (designation: string) => (/teacher|pgt|tgt|prt|faculty|lecturer|professor/i.test(designation) ? "Teaching" : "Non-teaching");
 const empInput = z.object({ name: z.string().trim().min(2, "Enter the name.").max(120), email: z.string().trim().toLowerCase().email("Enter a valid email."), mobile: z.string().trim().max(30).optional(), department: z.string().trim().max(60).optional(), designation: z.string().trim().max(100).optional(), staff_type: z.enum(["Teaching", "Non-teaching"]), role: z.string().trim().min(2).max(50).optional(), joined_on: date.nullable().optional(), gender: z.enum(["Male", "Female", "Other"]).nullable().optional(), date_of_birth: date.nullable().optional(), monthly_salary: z.number().int().min(0).max(10_000_000).nullable().optional(), qualification: z.string().trim().max(120).optional(), pan: z.string().trim().toUpperCase().regex(/^([A-Z]{5}[0-9]{4}[A-Z])?$/, "PAN looks like ABCDE1234F.").optional(), emp_code: z.string().trim().max(20).optional() }).strict();
 /** Roles added for this school (or by the platform team) that staff can be given a login with. */
@@ -111,7 +111,7 @@ async function makeEmployee(inst: string, i: z.infer<typeof empInput>, actorRole
 }
 export async function addEmployee(inst: string, input: unknown, actorRole: string) {
   const i = empInput.parse(input);
-  if (i.emp_code && (check(await supabaseAdmin.from("hr_staff").select("profile_id").eq("institution_id", inst).eq("emp_code", i.emp_code)) as unknown[]).length) throw new HttpError(409, "That employee ID is used.");
+  if (i.emp_code && (check(await supabaseAdmin.from("hr_staff").select("profile_id").eq("institution_id", inst).eq("emp_code", i.emp_code)) as unknown[]).length) throw new HttpError(409, "That staff ID is used.");
   return makeEmployee(inst, i, actorRole);
 }
 export async function bulkImport(inst: string, input: unknown, actorRole: string) {
@@ -126,7 +126,7 @@ export async function bulkImport(inst: string, input: unknown, actorRole: string
     if (!parsed.success) { fail(parsed.error.issues[0]?.message ?? "Invalid row."); continue; }
     const i = parsed.data;
     if (emails.has(i.email)) { fail("That email already has an account."); continue; }
-    if (i.emp_code && codes.has(i.emp_code)) { fail("That employee ID is used."); continue; }
+    if (i.emp_code && codes.has(i.emp_code)) { fail("That staff ID is used."); continue; }
     emails.add(i.email); if (i.emp_code) codes.add(i.emp_code);
     const role = roleFor(i.staff_type, i.designation ?? "");
     if (!mayCreate(actorRole, role, own)) { fail(`Ask the School Admin to create this login (role: ${role}).`); continue; }

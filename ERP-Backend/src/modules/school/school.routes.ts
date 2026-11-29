@@ -42,6 +42,7 @@ import * as tr from "./transport.service";
 import * as tr2 from "./tr2.service";
 import * as lib from "./lib.service";
 import * as lb2 from "./lib2.service";
+import * as rc from "./role-category.service";
 import * as iv from "./inv.service";
 import * as iv2 from "./inv2.service";
 import * as cm from "./comm.service";
@@ -84,6 +85,8 @@ schoolRouter.use(authGuard);
 // families (parents, students, applicants) never reach staff routes: parents and applicants have their own portals
 schoolRouter.use(staffOnly);
 schoolRouter.use(moduleGate);
+// a role category only narrows: members may change just the modules their categories let them edit
+schoolRouter.use(rc.categoryGate("school"));
 
 const manage = requirePermission("academics.setup.manage");
 const view = requirePermission("sis.student.view");
@@ -742,14 +745,14 @@ schoolRouter.patch("/lib/members/:id", adminOnly, h((req, _res, inst) => lb2.set
 schoolRouter.get("/lib/issues", adminOnly, h((req, _res, inst) => lb2.issues(inst, req.query.view ? String(req.query.view) : undefined)));
 schoolRouter.get("/lib/issue-form", adminOnly, h((req, _res, inst) => lb2.issueForm(inst)));
 schoolRouter.post("/lib/issues", adminOnly, h(async (req, res, inst) => { res.status(201); return lb2.issueBook(inst, req.body); }));
-schoolRouter.post("/lib/issues/:id/return", adminOnly, h((req, _res, inst) => lb2.returnBook(inst, uuid(req))));
+schoolRouter.post("/lib/issues/:id/return", adminOnly, h((req, _res, inst) => lb2.returnBook(inst, uuid(req), req.body, req.user?.profileId)));
 schoolRouter.post("/lib/issues/:id/renew", adminOnly, h((req, _res, inst) => lb2.renew(inst, uuid(req))));
-schoolRouter.post("/lib/issues/:id/lost", adminOnly, h((req, _res, inst) => lb2.markLost(inst, uuid(req))));
+schoolRouter.post("/lib/issues/:id/lost", adminOnly, h((req, _res, inst) => lb2.markLost(inst, uuid(req), req.user?.profileId)));
 schoolRouter.get("/lib/reservations", adminOnly, h((req, _res, inst) => lb2.reservations(inst)));
 schoolRouter.post("/lib/reservations", adminOnly, h(async (req, res, inst) => { res.status(201); return lb2.addReservation(inst, req.body); }));
 schoolRouter.post("/lib/reservations/:id/cancel", adminOnly, h((req, _res, inst) => lb2.cancelReservation(inst, uuid(req))));
 schoolRouter.get("/lib/fines", adminOnly, h((req, _res, inst) => lb2.fines(inst)));
-schoolRouter.patch("/lib/fines/:id", adminOnly, h((req, _res, inst) => lb2.settleFine(inst, uuid(req), req.body)));
+schoolRouter.patch("/lib/fines/:id", adminOnly, h((req, _res, inst) => lb2.settleFine(inst, uuid(req), req.body, req.user?.role ?? "", req.user?.profileId)));
 schoolRouter.get("/inv/item-categories", adminOnly, h((req, _res, inst) => lb2.itemCategories(inst)));
 schoolRouter.post("/inv/item-categories", adminOnly, h(async (req, res, inst) => { res.status(201); return lb2.addItemCategory(inst, req.body); }));
 schoolRouter.patch("/inv/item-categories/:id", adminOnly, h((req, _res, inst) => lb2.setItemCategory(inst, uuid(req), req.body)));
@@ -766,7 +769,7 @@ schoolRouter.get("/inv/orders", adminOnly, h((req, _res, inst) => iv.orders(inst
 schoolRouter.post("/inv/orders", adminOnly, h(async (req, res, inst) => { res.status(201); return iv.createOrder(inst, req.body); }));
 schoolRouter.post("/inv/orders/:id/decide", adminOnly, h((req, _res, inst) => iv.decideOrder(inst, uuid(req), req.body)));
 schoolRouter.get("/inv/receipts", adminOnly, h((req, _res, inst) => iv.receipts(inst)));
-schoolRouter.post("/inv/receipts", adminOnly, h(async (req, res, inst) => { res.status(201); return iv.receive(inst, req.body); }));
+schoolRouter.post("/inv/receipts", adminOnly, h(async (req, res, inst) => { res.status(201); return iv.receive(inst, req.body, req.user?.profileId); }));
 schoolRouter.get("/inv/adjustments", adminOnly, h((req, _res, inst) => iv.adjustments(inst)));
 schoolRouter.post("/inv/adjustments", adminOnly, h(async (req, res, inst) => { res.status(201); return iv.addAdjustment(inst, req.body); }));
 schoolRouter.post("/inv/adjustments/:id/decide", adminOnly, h((req, _res, inst) => iv.decideAdjustment(inst, uuid(req), req.body)));
@@ -870,7 +873,7 @@ schoolRouter.post("/visitors/list", adminOnly, h(async (req, res, inst) => { res
 schoolRouter.post("/visitors/list/:id/action", adminOnly, h((req, _res, inst) => cam.visitorAction(inst, uuid(req), req.body)));
 schoolRouter.get("/visitors/gate-passes/:kind", adminOnly, h((req, _res, inst) => cam.gatePasses(inst, String(req.params.kind))));
 schoolRouter.post("/visitors/gate-passes", adminOnly, h(async (req, res, inst) => { res.status(201); return cam.addGatePass(inst, req.body); }));
-schoolRouter.post("/visitors/gate-passes/:id/action", adminOnly, h((req, _res, inst) => cam.gatePassAction(inst, uuid(req), req.body)));
+schoolRouter.post("/visitors/gate-passes/:id/action", adminOnly, h((req, _res, inst) => cam.gatePassAction(inst, uuid(req), req.body, req.user?.profileId)));
 schoolRouter.get("/visitors/incidents", adminOnly, h((req, _res, inst) => cam.incidents(inst)));
 schoolRouter.post("/visitors/incidents", adminOnly, h(async (req, res, inst) => { res.status(201); return cam.addIncident(inst, req.body); }));
 schoolRouter.patch("/visitors/incidents/:id", adminOnly, h((req, _res, inst) => cam.setIncident(inst, uuid(req), req.body)));
@@ -962,7 +965,18 @@ schoolRouter.get("/settings2/users", adminOnly, h((req, _res, inst) => st2.users
 schoolRouter.post("/settings2/users/:id", adminOnly, h((req, _res, inst) => st2.setUser(inst, uuid(req), req.body, req.user?.profileId, req.user?.role)));
 schoolRouter.post("/settings2/roles", adminOnly, h(async (req, res, inst) => { res.status(201); return st2.addRole(inst, await actorName(req), req.body); }));
 schoolRouter.delete("/settings2/roles/:id", adminOnly, h(async (req, _res, inst) => st2.removeRole(inst, await actorName(req), uuid(req))));
-schoolRouter.get("/my-menu", h((req, _res, inst) => st2.myMenu(inst, req.user?.roleDisplayName ?? "")));
+schoolRouter.get("/my-menu", h(async (req, _res, inst) => {
+  const [menu, own] = await Promise.all([st2.myMenu(inst, req.user?.roleDisplayName ?? ""), rc.mine(inst, req.user?.profileId, req.user?.role)]);
+  // pages: the School portal's; category: every portal's, for the other portals' sidebars
+  return { ...menu, pages: rc.pagesIn(own, "")?.view ?? null, category: own?.view ?? null };
+}));
+// role categories: Staff Management > Roles & Permissions
+const roleDesk = requireRoles("InstitutionAdmin", "Principal");
+schoolRouter.get("/settings2/role-categories", adminOnly, h((_req, _res, inst) => rc.list(inst)));
+schoolRouter.post("/settings2/role-categories", roleDesk, h(async (req, res, inst) => { res.status(201); return rc.create(inst, (await actorName(req)).name, req.user?.profileId ?? "", req.body); }));
+schoolRouter.put("/settings2/role-categories/:id", roleDesk, h(async (req, _res, inst) => rc.update(inst, (await actorName(req)).name, req.user?.profileId ?? "", uuid(req), req.body)));
+schoolRouter.delete("/settings2/role-categories/:id", roleDesk, h(async (req, _res, inst) => rc.remove(inst, (await actorName(req)).name, uuid(req))));
+schoolRouter.post("/settings2/role-categories/:id/staff", roleDesk, h(async (req, _res, inst) => rc.setStaff(inst, (await actorName(req)).name, req.user?.profileId ?? "", uuid(req), req.body)));
 schoolRouter.get("/settings2/roles", adminOnly, h((req, _res, inst) => st2.roles(inst)));
 schoolRouter.get("/settings2/integrations", adminOnly, h((req, _res, inst) => st2.integrations()));
 schoolRouter.get("/settings2/audit", adminOnly, h((req, _res, inst) => st2.audit(inst)));

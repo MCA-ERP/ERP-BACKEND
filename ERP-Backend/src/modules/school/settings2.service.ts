@@ -35,7 +35,7 @@ export async function kvSave(inst: string, key: string, input: unknown) {
 }
 
 // ═════════════ approval levels and role menus (tables of settings) ═════════════
-const LEVELS_DEFAULT = [["Admission", "Admissions counsellor", "Principal", ""], ["Fee concession", "Accountant", "Principal", "School admin (above ₹25,000)"], ["Leave (staff)", "HOD", "Principal", ""], ["Expense", "Accountant", "Principal (above ₹10,000)", "School admin (above ₹1 lakh)"], ["Purchase order", "Store in-charge", "Principal", ""], ["Transfer certificate", "Class teacher", "Accountant (dues)", "Principal"]];
+const LEVELS_DEFAULT = [["Admission", "Admissions counsellor", "Principal", ""], ["Fee concession", "Accountant", "Principal", "School admin (above ₹25,000)"], ["Leave (staff)", "HOD", "Principal", ""], ["Expense", "Accountant", "Principal (above ₹10,000)", "School admin (above ₹1 lakh)"], ["Purchase order", "Store in-charge", "Principal (above ₹25,000)", ""], ["Transfer certificate", "Class teacher", "Accountant (dues)", "Principal"]];
 export async function levels(inst: string) {
   const r = check(await supabaseAdmin.from("school_settings").select("value").eq("institution_id", inst).eq("key", "approval_levels").maybeSingle()) as { value: { rows: string[][] } } | null;
   return { rows: r?.value.rows ?? LEVELS_DEFAULT };

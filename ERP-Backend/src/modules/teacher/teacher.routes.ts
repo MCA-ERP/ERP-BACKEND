@@ -17,7 +17,9 @@ import * as lv from "./teacher-leave.service";
 import * as rp from "./teacher-reports.service";
 import * as fb from "./teacher-feedback.service";
 import { teacherChat } from "./teacher-assist";
+import { teacherDecide, teacherPasses } from "../gate/gate-passes.service";
 import { transcribe as transcribeAudio } from "../admin/assist.service";
+import { categoryGate } from "../school/role-category.service";
 
 /** The Teacher portal. Only teaching roles get in; every handler works on the signed-in teacher's own profile and school. */
 export const teacherRouter = Router();
@@ -56,6 +58,9 @@ const any = (...codes: string[]) => (req: Request, res: Response, next: NextFunc
 const classesGate = any("student_information", "academics");
 
 // ── dashboard ──
+// role categories (Staff Management > Roles & Permissions) can only narrow what this portal allows
+teacherRouter.use(categoryGate("teacher"));
+
 teacherRouter.get("/me", h(({ inst, me }) => t.whoAmI(inst, me)));
 teacherRouter.get("/dashboard", h(({ inst, me }) => t.dashboard(inst, me)));
 teacherRouter.get("/substitutions", h(({ inst, me }) => t.mySubstitutions(inst, me)));
@@ -108,6 +113,10 @@ teacherRouter.post("/house-points", any("activities_events", "house_points"), h(
 teacherRouter.get("/subjects", any("academics"), h(({ inst, me }) => cl.subjectList(inst, me)));
 teacherRouter.get("/syllabus", any("academics"), h(({ inst, me }) => cl.syllabus(inst, me)));
 teacherRouter.post("/syllabus/progress", any("academics"), h(({ inst, me, req }) => cl.setProgress(inst, me, req.body)));
+
+// ── early-leave gate passes of my own class (raised at the gate; the class teacher decides) ──
+teacherRouter.get("/gate-passes", h(({ inst, me }) => teacherPasses(inst, me)));
+teacherRouter.post("/gate-passes/:id/decide", h(({ inst, me, req }) => teacherDecide(inst, me, uuid(req), req.body)));
 
 // ── attendance ──
 const attGate = any("attendance");

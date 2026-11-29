@@ -2,6 +2,7 @@ import { z } from "zod";
 import { inWindow, isFieldStaff, savedRules } from "../school/geo-fence.service";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
+import { alertTitle, openAlerts, soft } from "../school/gate-shared";
 import { HttpError } from "../../lib/http-error";
 import { safeSearch } from "../../lib/query";
 import { categories } from "../school/front-office.service";
@@ -199,6 +200,8 @@ export async function notifications(inst: string, me: string) {
     const rec = await supabaseAdmin.from("attendance_records").select("id", { count: "exact", head: true }).eq("institution_id", inst).eq("section_id", secs.classTeacherOf[0]).eq("att_date", istDate());
     if (!rec.count) add({ key: `att:${secs.classTeacherOf[0]}:${istDate()}`, type: "Attendance", title: `${secLabel(smap.get(secs.classTeacherOf[0]) ?? null)} attendance not marked`, detail: "The register is open until you mark it", at: new Date().toISOString(), go: "/teacher/attendance/daily-attendance" });
   }
+  for (const n of await gateNotes(inst, me, secs.classTeacherOf)) add(n);
+  for (const n of await libraryNotes(inst, me)) add(n);
   const msgs = await unreadParentMessages(inst, me, secs.classTeacherOf);
   if (msgs.count) add({ key: `pm:${istDate()}:${msgs.count}`, type: "Parent message", title: `${msgs.count} unread parent message${msgs.count > 1 ? "s" : ""}`, detail: "Reply within one working day", at: new Date().toISOString(), go: "/teacher/communication/parent-messages" });
   void sinceDay; void who;
@@ -208,6 +211,41 @@ export async function notifications(inst: string, me: string) {
     items: out.map((n) => ({ ...n, when: n.at.slice(0, 10) === today ? `Today ${hm(n.at)}` : `${new Date(n.at).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: TZ })} ${hm(n.at)}` })),
     total: out.length, unread: out.filter((n) => !n.read).length, today: out.filter((n) => n.at.slice(0, 10) === today).length, parent_unread: msgs.count,
   };
+}
+
+/** From the library: my own books that are due or overdue, and my unpaid fines. */
+async function libraryNotes(inst: string, me: string): Promise<Omit<Note, "read">[]> {
+  const m = await supabaseAdmin.from("lib_members").select("id").eq("institution_id", inst).eq("staff_id", me);
+  const ids = soft<{ id: string }>(m).map((x) => x.id);
+  if (!ids.length) return [];
+  const today = istDate();
+  const [out, due] = await Promise.all([
+    supabaseAdmin.from("lib_issues").select("id, due_on, c:copy_id(accession_no, b:book_id(title))").eq("institution_id", inst).in("member_id", ids).eq("status", "Issued").lte("due_on", today).limit(20),
+    supabaseAdmin.from("lib_fines").select("id, amount, reason").eq("institution_id", inst).in("member_id", ids).eq("status", "Unpaid").limit(20),
+  ]);
+  const at = new Date().toISOString(); const go = "/teacher/dashboard/my-dashboard?tab=notifications";
+  type Out = { id: string; due_on: string; c: { accession_no: string; b: { title: string } | { title: string }[] | null } | { accession_no: string; b: { title: string } | { title: string }[] | null }[] | null };
+  return [
+    ...soft<Out>(out).map((x) => { const c = one(x.c); return { key: `lib-mine:${x.id}:${x.due_on}`, type: "Library", title: `${one(c?.b ?? null)?.title ?? "A library book"} · ${x.due_on < today ? "overdue" : "due today"}`, detail: `Acc. ${c?.accession_no ?? ""} · return it to the library`, at, go }; }),
+    ...soft<{ id: string; amount: number; reason: string }>(due).map((x) => ({ key: `lib-fine:${x.id}`, type: "Library", title: `Library fine of ₹${x.amount.toLocaleString("en-IN")}`, detail: x.reason, at, go })),
+  ];
+}
+
+/** From the school gate: passes waiting for the class teacher, visitors who came to meet me, and open alerts. */
+async function gateNotes(inst: string, me: string, classes: string[]): Promise<Omit<Note, "read">[]> {
+  const today = istDate();
+  const kids = classes.length ? (check(await supabaseAdmin.from("student_enrollments").select("student_id").eq("institution_id", inst).eq("status", "Active").in("section_id", classes).limit(2000)) ?? []) as { student_id: string }[] : [];
+  const [p, v, e] = await Promise.all([
+    kids.length ? supabaseAdmin.from("gate_passes").select("id, code, name").eq("institution_id", inst).eq("for_kind", "Student").eq("status", "Pending approval").gte("pass_date", today).in("person_ref", kids.map((k) => k.student_id)).limit(50) : Promise.resolve({ data: [], error: null }),
+    supabaseAdmin.from("visitors").select("id, name, purpose, in_time").eq("institution_id", inst).eq("host_id", me).eq("visit_date", today).eq("status", "Checked in").limit(20),
+    openAlerts(inst),
+  ]);
+  const at = new Date().toISOString();
+  return [
+    ...e.map((x) => ({ key: `alert:${x.id}`, type: "Emergency", title: alertTitle(x), detail: x.message, at: x.raised_at, go: "/teacher/dashboard/my-dashboard?tab=notifications" })),
+    ...soft<{ id: string; code: string; name: string }>(p).map((x) => ({ key: `gate-pass:${x.id}`, type: "Gate pass", title: `${x.name} · early-leave pass waiting`, detail: `${x.code} · approve or reject`, at, go: "/teacher/attendance/student-leave?tab=gate-passes" })),
+    ...soft<{ id: string; name: string; purpose: string; in_time: string | null }>(v).map((x) => ({ key: `gate-visitor:${x.id}`, type: "Visitor", title: `${x.name} is at the school to meet you`, detail: `${x.purpose}${x.in_time ? ` · in ${x.in_time}` : ""}`, at, go: "/teacher/dashboard/my-dashboard?tab=notifications" })),
+  ];
 }
 
 export async function markNotificationsRead(inst: string, me: string, input: unknown) {

@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
+import { alertTitle, openAlerts, soft } from "../school/gate-shared";
+import { gatePassAction } from "../school/campus.service";
+import { decideWatch } from "../gate/gate-visitors.service";
 import { HttpError } from "../../lib/http-error";
 import { advance } from "../school/front-office.service";
 import { decideConcession, feeSettings, payments, yearStart } from "../school/fees.service";
@@ -12,6 +15,9 @@ import { moveVacancy } from "../school/hr4.service";
 import { decideCircular } from "../school/comm.service";
 import { updateLessonPlan } from "../school/academic2.service";
 import { publishCards } from "../school/results.service";
+import { decideOrder, decideRequest, orders as purchaseOrders } from "../school/inv.service";
+import { requestsOverLimit } from "../school/store-money";
+import { purchaseLimit } from "../school/inv-shared";
 import { overview as admissionsOverview } from "../admissions/admissions.service";
 
 /**
@@ -241,7 +247,7 @@ async function admissionsTab(inst: string) {
 }
 
 // ═════════════ the approval centre ═════════════
-export type Kind = "admissions" | "leave" | "concession" | "results" | "increment" | "claim" | "circular" | "lesson" | "expense" | "vacancy";
+export type Kind = "admissions" | "leave" | "concession" | "results" | "increment" | "claim" | "circular" | "lesson" | "expense" | "vacancy" | "watchlist" | "gatepass" | "purchase";
 const KINDS: { key: Kind; label: string; needs?: string[] }[] = [
   { key: "admissions", label: "Admissions", needs: ["admissions", "online_admissions"] },
   { key: "leave", label: "Staff leave", needs: ["hr_payroll"] },
@@ -253,6 +259,9 @@ const KINDS: { key: Kind; label: string; needs?: string[] }[] = [
   { key: "lesson", label: "Lesson plans", needs: ["academics", "student_information"] },
   { key: "expense", label: "Expenses", needs: ["fees"] },
   { key: "vacancy", label: "Vacancies", needs: ["hr_payroll"] },
+  { key: "watchlist", label: "Watch list", needs: ["visitors"] },
+  { key: "gatepass", label: "Staff gate passes", needs: ["visitors"] },
+  { key: "purchase", label: "Purchases", needs: ["inventory"] },
 ];
 interface Act { key: string; label: string; tone: "good" | "bad" | "plain" }
 export interface Item { kind: Kind; id: string; title: string; sub: string; when: string | null; detail: [string, string][]; actions: Act[] }
@@ -321,6 +330,27 @@ async function loadItems(inst: string, profile: string, mods: string[], only?: K
     for (const x of r) out.push({ kind: "vacancy", id: x.id, title: `${x.post} · ${x.posts} post${x.posts === 1 ? "" : "s"}`, sub: `${x.code} · ${x.vtype}${x.department ? ` · ${x.department}` : ""}`, when: x.requested_on, detail: [["Request", x.code], ["Post", x.post], ["Department", x.department || "—"], ["Type", x.vtype], ["Posts", String(x.posts)], ["Yearly cost", inr(x.cost_year)], ["Requested by", x.requested_by || "—"], ["Reason", x.note || "—"]], actions: [A("approve", "Approve", "good"), A("reject", "Reject", "bad")] });
   })());
 
+  if (on("watchlist")) jobs.push((async () => {
+    const r = soft<{ id: string; name: string; mobile: string; reason: string; added_on: string }>(await supabaseAdmin.from("gate_watchlist").select("id, name, mobile, reason, added_on").eq("institution_id", inst).eq("status", "Pending approval").order("added_on").limit(200));
+    for (const x of r) out.push({ kind: "watchlist", id: x.id, title: x.name, sub: `Watch list · ${x.reason}`, when: x.added_on, detail: [["Name", x.name], ["Mobile", x.mobile || "—"], ["Reason", x.reason], ["Asked on", dmy(x.added_on)], ["On approval", "The gate stops this person"]], actions: [A("approve", "Approve", "good"), A("reject", "Reject", "bad")] });
+  })());
+
+  if (on("gatepass")) jobs.push((async () => {
+    const r = check(await supabaseAdmin.from("gate_passes").select("id, code, person_ref, name, class_dept, reason, out_at, pass_date").eq("institution_id", inst).eq("for_kind", "Staff").eq("status", "Pending approval").order("pass_date").limit(200)) as { id: string; code: string; person_ref: string | null; name: string; class_dept: string; reason: string; out_at: string | null; pass_date: string }[];
+    // the Principal's own pass goes to the School Admin
+    for (const x of r.filter((y) => y.person_ref !== profile)) out.push({ kind: "gatepass", id: x.id, title: `${x.name} · ${x.reason}`, sub: `${x.code}${x.out_at ? ` · going out at ${x.out_at}` : ""}`, when: x.pass_date, detail: [["Pass", x.code], ["Staff member", x.name], ["Department", x.class_dept || "—"], ["Reason", x.reason], ["Going out at", x.out_at ?? "—"], ["Date", dmy(x.pass_date)]], actions: [A("approve", "Approve", "good"), A("reject", "Reject", "bad")] });
+  })());
+
+  if (on("purchase")) jobs.push((async () => {
+    const [o, limit] = await Promise.all([purchaseOrders(inst), purchaseLimit(inst)]);
+    for (const x of o.items.filter((y) => y.status === "Pending approval" && y.amount > limit)) out.push({ kind: "purchase", id: x.id, title: `${x.supplier} · ${inr(x.amount)}`, sub: `${x.code} · ${x.summary}`.slice(0, 200), when: x.raised_on, detail: [["Order", x.code], ["Supplier", x.supplier], ["Items", x.summary || "—"], ["Amount", inr(x.amount)], ["Needs the Principal above", inr(limit)], ["Raised on", dmy(x.raised_on)], ["Delivery by", dmy(x.delivery_by)]], actions: [A("approve", "Approve", "good"), A("reject", "Reject", "bad")] });
+  })());
+
+  if (on("purchase")) jobs.push((async () => {
+    const [r, limit] = await Promise.all([requestsOverLimit(inst), purchaseLimit(inst)]);
+    for (const x of r) out.push({ kind: "purchase", id: `req:${x.id}`, title: `${x.item} × ${x.qty} · ${inr(x.value)}`, sub: `${x.code} · purchase request${x.department ? ` · ${x.department}` : ""}`, when: x.requested_on, detail: [["Request", x.code], ["Item", x.item], ["Quantity", String(x.qty)], ["Value", inr(x.value)], ["Needs the Principal above", inr(limit)], ["Asked by", [x.requested_by, x.department].filter(Boolean).join(" · ") || "—"], ["Reason", x.reason || "—"], ["Asked on", dmy(x.requested_on)]], actions: [A("approve", "Approve", "good"), A("reject", "Reject", "bad")] });
+  })());
+
   await Promise.all(jobs);
   return out;
 }
@@ -355,6 +385,9 @@ export async function decide(inst: string, profile: string, role: string, mods: 
     case "lesson": await updateLessonPlan(inst, id, { status: action }); break;
     case "expense": await decideExpense(inst, id, { status: action }, role); break;
     case "vacancy": await moveVacancy(inst, id, { action }, role); break;
+    case "watchlist": await decideWatch(inst, profile, id, action === "approve" ? "approve" : "reject"); break;
+    case "gatepass": await gatePassAction(inst, id, { action }, profile); break;
+    case "purchase": if (id.startsWith("req:")) await decideRequest(inst, id.slice(4), { status: action === "approve" ? "Approved" : "Rejected" }); else await decideOrder(inst, id, { action }); break;
   }
   const who = check(await supabaseAdmin.from("user_profiles").select("first_name, last_name").eq("id", profile).eq("institution_id", inst).maybeSingle()) as { first_name: string; last_name: string } | null;
   check(await supabaseAdmin.from("principal_decisions").insert({ institution_id: inst, kind, ref_id: id, title: pending.title.slice(0, 200), action, note: note ?? null, decided_by: profile, decided_name: nameOf(who) }).select("id"));
@@ -392,9 +425,11 @@ export async function setConcern(inst: string, profile: string, source: string, 
 // ═════════════ the bell ═════════════
 export async function notifications(inst: string, profile: string, mods: string[]) {
   const [a, c] = await Promise.all([approvals(inst, profile, mods), concerns(inst)]);
-  const href: Record<string, string> = { admissions: "/principal/approvals/approval-centre?tab=admissions", leave: "/principal/approvals/approval-centre?tab=leave", results: "/principal/approvals/approval-centre?tab=results", circular: "/principal/communication/circulars?tab=approve" };
+  const href: Record<string, string> = { admissions: "/principal/approvals/approval-centre?tab=admissions", leave: "/principal/approvals/approval-centre?tab=leave", results: "/principal/approvals/approval-centre?tab=results", watchlist: "/principal/approvals/approval-centre?tab=watch-list", gatepass: "/principal/approvals/approval-centre?tab=gate-passes", circular: "/principal/communication/circulars?tab=approve" };
   const items: { key: string; tone: "warn"; title: string; href: string; count: number }[] = a.kinds.filter((k) => k.count > 0).map((k) => ({ key: k.key as string, tone: "warn" as const, title: `${k.count} ${k.label.toLowerCase()} waiting for your decision`, href: href[k.key] ?? "/principal/approvals/approval-centre?tab=admissions", count: k.count }));
   if (c.items.length) items.push({ key: "concerns", tone: "warn", title: `${c.items.length} parent concern${c.items.length === 1 ? "" : "s"} open`, href: "/principal/communication/parent-concerns", count: c.items.length });
+  // alerts raised at the gate that have not had their all clear
+  for (const a of await openAlerts(inst)) items.unshift({ key: `alert:${a.id}`, tone: "warn", title: `${alertTitle(a)} · ${a.message}`, href: "/principal/dashboard/principal-dashboard?tab=notifications", count: 1 });
   // a notice is unread until it is opened; when the number changes it is a new notice
   const seen = new Set((check(await supabaseAdmin.from("staff_notification_reads").select("key").eq("profile_id", profile).limit(5000)) as { key: string }[]).map((x) => x.key));
   const list = items.map((i) => ({ key: `${i.key}:${i.count}`, tone: i.tone, title: i.title, href: i.href, read: seen.has(`${i.key}:${i.count}`) }));

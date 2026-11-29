@@ -5,6 +5,7 @@ import { HttpError } from "../../lib/http-error";
 import { directory } from "./hr.service";
 import { leaveBalance, bandOf } from "./hr3.service";
 import { yearStart } from "./fees.service";
+import { assetsHeld } from "./inv-shared";
 
 /** HR, part 4: staff exit, full and final, Employee 360, analytics, compliance, scheduled reports and vacancies. */
 const uid = z.string().uuid();
@@ -57,10 +58,20 @@ export async function clearance(inst: string) {
   const c = E.length ? (check(await supabaseAdmin.from("hr_clearance").select("exit_id, dept, state").in("exit_id", E.map((x) => x.id))) as { exit_id: string; dept: string; state: string }[]) : [];
   return { depts: DEPTS, items: E.map((x) => { const cs = c.filter((y) => y.exit_id === x.id); return { id: x.id, name: st.get(x.staff_id)?.name ?? "", designation: st.get(x.staff_id)?.designation ?? "", last_day: x.last_day, states: Object.fromEntries(DEPTS.map((d) => [d, cs.find((y) => y.dept === d)?.state ?? "Pending"])), overall: cs.length && cs.every((y) => y.state !== "Pending") ? "Cleared" : "Pending" }; }) };
 }
+/** What a staff member still owes the library: books out on their membership and unpaid fines. */
+export async function libraryOwed(inst: string, staffId: string): Promise<{ books: number; fines: number }> {
+  const m = check(await supabaseAdmin.from("lib_members").select("id").eq("institution_id", inst).eq("staff_id", staffId)) as { id: string }[];
+  if (!m.length) return { books: 0, fines: 0 };
+  const ids = m.map((x) => x.id);
+  const [out, due] = await Promise.all([supabaseAdmin.from("lib_issues").select("id").eq("institution_id", inst).in("member_id", ids).eq("status", "Issued"), supabaseAdmin.from("lib_fines").select("amount").eq("institution_id", inst).in("member_id", ids).eq("status", "Unpaid")]);
+  return { books: (check(out) as unknown[]).length, fines: (check(due) as { amount: number }[]).reduce((n, f) => n + f.amount, 0) };
+}
 export async function clearDept(inst: string, id: string, input: unknown) {
   const { dept } = z.object({ dept: z.enum(DEPTS) }).strict().parse(input);
-  const x = check(await supabaseAdmin.from("hr_exits").select("id").eq("id", id).eq("institution_id", inst).maybeSingle());
+  const x = check(await supabaseAdmin.from("hr_exits").select("id, staff_id").eq("id", id).eq("institution_id", inst).maybeSingle()) as { id: string; staff_id: string } | null;
   if (!x) throw new HttpError(404, "Not found.");
+  if (dept === "Library") { const owes = await libraryOwed(inst, x.staff_id); if (owes.books || owes.fines) throw new HttpError(409, `The library can't clear them yet: ${owes.books} book${owes.books === 1 ? "" : "s"} out${owes.fines ? ` and ₹${owes.fines.toLocaleString("en-IN")} in unpaid fines` : ""}.`); }
+  if (dept === "Store") { const held = await assetsHeld(inst, x.staff_id); if (held.length) throw new HttpError(409, `Store and assets can't clear them yet: ${held.slice(0, 3).map((a) => `${a.tag} ${a.name}`).join(", ")}${held.length > 3 ? ` and ${held.length - 3} more` : ""} not returned.`); }
   const r = check(await supabaseAdmin.from("hr_clearance").update({ state: "Cleared" }).eq("exit_id", id).eq("dept", dept).eq("state", "Pending").select("exit_id")) as unknown[];
   if (!r.length) throw new HttpError(409, "That department is already clear or not applicable."); return { ok: true };
 }
