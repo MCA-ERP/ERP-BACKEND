@@ -2,6 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { alertTitle, openAlerts, soft } from "../school/gate-shared";
+import { seriousIncidents } from "../health/health-incidents";
 import { gatePassAction } from "../school/campus.service";
 import { decideWatch } from "../gate/gate-visitors.service";
 import { HttpError } from "../../lib/http-error";
@@ -428,6 +429,8 @@ export async function notifications(inst: string, profile: string, mods: string[
   const href: Record<string, string> = { admissions: "/principal/approvals/approval-centre?tab=admissions", leave: "/principal/approvals/approval-centre?tab=leave", results: "/principal/approvals/approval-centre?tab=results", watchlist: "/principal/approvals/approval-centre?tab=watch-list", gatepass: "/principal/approvals/approval-centre?tab=gate-passes", circular: "/principal/communication/circulars?tab=approve" };
   const items: { key: string; tone: "warn"; title: string; href: string; count: number }[] = a.kinds.filter((k) => k.count > 0).map((k) => ({ key: k.key as string, tone: "warn" as const, title: `${k.count} ${k.label.toLowerCase()} waiting for your decision`, href: href[k.key] ?? "/principal/approvals/approval-centre?tab=admissions", count: k.count }));
   if (c.items.length) items.push({ key: "concerns", tone: "warn", title: `${c.items.length} parent concern${c.items.length === 1 ? "" : "s"} open`, href: "/principal/communication/parent-concerns", count: c.items.length });
+  // serious health incidents that are still open reach the Principal
+  if (mods.includes("health_welfare")) for (const x of await seriousIncidents(inst)) items.unshift({ key: `incident:${x.id}`, tone: "warn", title: `Serious incident ${x.code} · ${x.student} · ${x.what}`, href: "/principal/dashboard/principal-dashboard?tab=notifications", count: 1 });
   // alerts raised at the gate that have not had their all clear
   for (const a of await openAlerts(inst)) items.unshift({ key: `alert:${a.id}`, tone: "warn", title: `${alertTitle(a)} · ${a.message}`, href: "/principal/dashboard/principal-dashboard?tab=notifications", count: 1 });
   // a notice is unread until it is opened; when the number changes it is a new notice

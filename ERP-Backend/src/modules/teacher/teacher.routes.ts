@@ -1,5 +1,6 @@
 import express, { Router, Request, Response, NextFunction } from "express";
 import { z } from "zod";
+import { auditRead } from "../../lib/health-privacy";
 import { authGuard } from "../../middleware/authGuard";
 import { requireModule, requireRoles } from "../../middleware/rbacGuard";
 import { requireInstitutionId } from "../../lib/tenant";
@@ -106,8 +107,8 @@ teacherRouter.post("/appraisal/self", self, h(({ inst, me, req }) => m.submitApp
 teacherRouter.get("/classes", classesGate, h(({ inst, me }) => cl.classList(inst, me)));
 teacherRouter.get("/classes/sections", classesGate, h(({ inst, me }) => cl.sectionList(inst, me)));
 teacherRouter.get("/students", classesGate, h(({ inst, me }) => cl.studentList(inst, me)));
-teacherRouter.get("/students/:id", classesGate, h(({ inst, me, req }) => cl.studentProfile(inst, me, uuid(req))));
-teacherRouter.get("/health-alerts/:id", classesGate, h(({ inst, me, req }) => cl.healthAlerts(inst, me, uuid(req))));
+teacherRouter.get("/students/:id", classesGate, auditRead("health-alert"), h(({ inst, me, req }) => cl.studentProfile(inst, me, uuid(req))));
+teacherRouter.get("/health-alerts/:id", classesGate, auditRead("health-alert"), h(({ inst, me, req }) => cl.healthAlerts(inst, me, uuid(req))));
 teacherRouter.get("/house-points", any("activities_events", "house_points"), h(({ inst, me }) => cl.housePoints(inst, me)));
 teacherRouter.post("/house-points", any("activities_events", "house_points"), h(({ inst, me, req }) => cl.awardPoints(inst, me, req.body), 201));
 teacherRouter.get("/subjects", any("academics"), h(({ inst, me }) => cl.subjectList(inst, me)));

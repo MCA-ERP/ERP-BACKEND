@@ -5,6 +5,7 @@ import { HttpError } from "../../lib/http-error";
 import { roster, rosterStudent, currentYear } from "./student-mgmt.service";
 import { staffList } from "./attendance2.service";
 import { health, firstAid } from "./campus.service";
+import { doseRefusal, need132, ready132 } from "../health/health-rules";
 
 /** Health screening, medication, counselling and welfare cases; certificates. */
 const uid = z.string().uuid();
@@ -40,13 +41,21 @@ export async function medication(inst: string) {
   const D = check(d) as unknown as { medication_id: string; given_at: string; given_by: string }[];
   return { students: await picker(inst), staff: (await staffList(inst)).map((x) => x.name), items: (check(m) as { id: string; student_id: string; medicine: string; dose_when: string; until: string; consent: boolean; status: string }[]).map((x) => ({ ...x, student: K.get(x.student_id)?.name ?? "", class_label: K.get(x.student_id)?.class_label ?? "", doses: D.filter((y) => y.medication_id === x.id).slice(0, 10) })) };
 }
-export async function addMedication(inst: string, input: unknown) {
-  const i = z.object({ student_id: uid, medicine: z.string().trim().min(2, "Enter the medicine.").max(80), dose_when: z.string().trim().min(2).max(60), until: date, consent: z.boolean() }).strict().parse(input);
-  if (i.until < today()) throw new HttpError(400, "The end date has passed."); await ensure(inst, i.student_id); return check(await supabaseAdmin.from("medication_records").insert({ institution_id: inst, ...i }).select("id").single());
+export async function addMedication(inst: string, input: unknown, recordedBy = "") {
+  const i = z.object({ student_id: uid, medicine: z.string().trim().min(2, "Enter the medicine.").max(80), dose_when: z.string().trim().min(2).max(60), until: date, consent: z.boolean(), dose: z.string().trim().max(80).optional() }).strict().parse(input);
+  if (i.until < today()) throw new HttpError(400, "The end date has passed."); await ensure(inst, i.student_id);
+  if (i.dose) await need132();
+  // who recorded that a signed consent is on file (columns of migration 132)
+  const signed = (await ready132()) ? { ...(i.dose ? { dose: i.dose } : {}), ...(i.consent ? { consent_by: recordedBy.slice(0, 80), consent_at: new Date().toISOString() } : {}) } : {};
+  return check(await supabaseAdmin.from("medication_records").insert({ institution_id: inst, student_id: i.student_id, medicine: i.medicine, dose_when: i.dose_when, until: i.until, consent: i.consent, ...signed }).select("id").single());
 }
 export async function giveDose(inst: string, id: string, input: unknown) {
-  const { given_by } = z.object({ given_by: z.string().trim().min(2).max(80) }).strict().parse(input); const m = check(await supabaseAdmin.from("medication_records").select("id, consent, status, until").eq("id", id).eq("institution_id", inst).maybeSingle()) as { id: string; consent: boolean; status: string; until: string } | null;
-  if (!m) throw new HttpError(404, "Not found."); if (m.status !== "Active" || m.until < today()) throw new HttpError(409, "That medication is not active."); if (!m.consent) throw new HttpError(409, "The parent's consent is not signed.");
+  const { given_by } = z.object({ given_by: z.string().trim().min(2).max(80) }).strict().parse(input);
+  const m = check(await supabaseAdmin.from("medication_records").select((await ready132()) ? "id, consent, status, until, dose_when, starts" : "id, consent, status, until, dose_when").eq("id", id).eq("institution_id", inst).maybeSingle()) as unknown as { id: string; consent: boolean; status: string; until: string; dose_when: string; starts?: string | null } | null;
+  if (!m) throw new HttpError(404, "Not found.");
+  const given = (check(await supabaseAdmin.from("medication_doses").select("given_at").eq("medication_id", id).order("given_at", { ascending: false }).limit(20)) ?? []) as { given_at: string }[];
+  // never without a signed consent, never twice by mistake; the database refuses it too (migration 132)
+  const no = doseRefusal(m, given); if (no) throw new HttpError(409, no);
   check(await supabaseAdmin.from("medication_doses").insert({ medication_id: id, given_by }).select("id")); return { ok: true };
 }
 export async function stopMedication(inst: string, id: string) { return upd("medication_records", inst, id, { status: "Stopped" }, { status: "Active" }); }

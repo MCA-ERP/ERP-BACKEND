@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
+import { alertsFor } from "../health/health-rules";
 import { HttpError } from "../../lib/http-error";
 import { LIMIT } from "../school/timetable2.service";
 import { istDate, mySections, one, secLabel, sectionMap, whoAmI } from "./teacher.service";
@@ -137,12 +138,13 @@ export async function studentProfile(inst: string, me: string, studentId: string
   const k = mine.find((x) => x.id === studentId);
   if (!k) throw new HttpError(404, "That student is not in one of your classes.");
   const y = await yearBounds(inst);
-  const [sm, st, prof, guards, health, house, att, ts, hw] = await Promise.all([
+  const [sm, st, prof, guards, alerts, house, att, ts, hw] = await Promise.all([
     sectionMap(inst, [k.section_id]),
     supabaseAdmin.from("students").select("id").eq("id", studentId).eq("institution_id", inst).maybeSingle(),
-    supabaseAdmin.from("student_profiles").select("date_of_birth, blood_group, current_address, permanent_address, medical_notes").eq("student_id", studentId).maybeSingle(),
+    supabaseAdmin.from("student_profiles").select("date_of_birth, current_address, permanent_address").eq("student_id", studentId).maybeSingle(),
     supabaseAdmin.from("student_guardians").select("relation, guardians:guardian_id(full_name, phone)").eq("student_id", studentId),
-    supabaseAdmin.from("student_health").select("blood_group, allergies, conditions, updated_on").eq("institution_id", inst).eq("student_id", studentId).maybeSingle(),
+    // a teacher is told the alert and what to do, never the health record
+    alertsFor(inst, [studentId]),
     supabaseAdmin.from("act_house_points").select("points, act_houses:house_id(name)").eq("institution_id", inst).eq("student_id", studentId).limit(500),
     attendanceOf(inst, [k.section_id], y?.start_date ?? istDate()),
     teaching(inst, me),
@@ -151,9 +153,9 @@ export async function studentProfile(inst: string, me: string, studentId: string
   void st;
   const sec = sm.get(k.section_id);
   const mine_att = att.filter((a) => a.student_id === studentId);
-  const p = check(prof) as { date_of_birth: string | null; blood_group: string | null; current_address: string | null; permanent_address: string | null; medical_notes: string | null } | null;
+  const p = check(prof) as { date_of_birth: string | null; current_address: string | null; permanent_address: string | null } | null;
   const gs = flatGuardians(check(guards));
-  const h = check(health) as { blood_group: string; allergies: string; conditions: string; updated_on: string } | null;
+  const h = alerts.get(studentId) ?? null;
   const hp = (check(house) ?? []) as unknown as { points: number; act_houses: { name: string } | { name: string }[] | null }[];
   // my subject's assessments for this student
   const mySubjects = [...new Set(teaching_subjects(ts, k.section_id))];
@@ -174,24 +176,22 @@ export async function studentProfile(inst: string, me: string, studentId: string
   const hws = (check(hw) ?? []) as { id: string }[];
   if (hws.length) { const sub = await supabaseAdmin.from("hw_submissions").select("id", { count: "exact", head: true }).eq("institution_id", inst).eq("student_id", studentId).in("homework_id", hws.map((x) => x.id)).in("status", ["Submitted", "Late", "Checked"]); hwDone = Math.round(((sub.count ?? 0) / hws.length) * 100); }
   return {
-    student: { id: k.id, name: k.name, class_label: `${secLabel(sec ?? null)} · roll ${k.roll_no}`, registration_no: k.registration_no, gender: k.gender, date_of_birth: p?.date_of_birth ?? null, blood_group: h?.blood_group || p?.blood_group || "", house: hp.length ? (one(hp[0].act_houses)?.name ?? "") : "" },
+    student: { id: k.id, name: k.name, class_label: `${secLabel(sec ?? null)} · roll ${k.roll_no}`, registration_no: k.registration_no, gender: k.gender, date_of_birth: p?.date_of_birth ?? null, house: hp.length ? (one(hp[0].act_houses)?.name ?? "") : "" },
     parents: { father: gs.find((g) => g.relation === "Father")?.full_name ?? "", mother: gs.find((g) => g.relation === "Mother")?.full_name ?? "", mobile: (gs.find((g) => g.relation === "Father") ?? gs[0])?.phone ?? "", address: p?.current_address || p?.permanent_address || "" },
     attendance_pct: mine_att.length ? Math.round((mine_att.filter((a) => attended(a.status)).length / mine_att.length) * 100) : null, subject_pct: subjPct, homework_pct: hwDone, rank,
-    health: { allergies: h?.allergies ?? "", conditions: h?.conditions || p?.medical_notes || "", blood_group: h?.blood_group || p?.blood_group || "", updated_on: h?.updated_on ?? null },
+    health: { alert: h?.alert ?? "", what_to_do: h?.what_to_do ?? "", severe: h?.severe ?? false, updated_on: h?.updated_on ?? null },
     assessments: assess, subject: mySubjects.length ? (ts.find((t) => t.section_id === k.section_id)?.subject ?? "") : "",
   };
 }
 const teaching_subjects = (ts: { section_id: string; subject_id: string }[], section: string) => ts.filter((t) => t.section_id === section).map((t) => t.subject_id);
 
-/** Health alerts: only for the class this teacher is class teacher of. */
+/** Health alerts: only for the class this teacher is class teacher of, and only the alert and what to do. */
 export async function healthAlerts(inst: string, me: string, sectionId: string) {
   await requireSection(inst, me, uid.parse(sectionId), true);
   const [kids, sm] = await Promise.all([pupils(inst, [sectionId]), sectionMap(inst, [sectionId])]);
-  const h = kids.length ? (check(await supabaseAdmin.from("student_health").select("student_id, blood_group, allergies, conditions").eq("institution_id", inst).in("student_id", kids.map((k) => k.id))) ?? []) as { student_id: string; blood_group: string; allergies: string; conditions: string }[] : [];
-  const H = new Map(h.map((x) => [x.student_id, x]));
-  const none = (s: string | undefined) => !s || /^(none|nil|no|-|—)$/i.test(s.trim());
-  const items = kids.map((k) => ({ id: k.id, roll_no: k.roll_no, name: k.name, allergy: none(H.get(k.id)?.allergies) ? "" : H.get(k.id)!.allergies, condition: none(H.get(k.id)?.conditions) ? "" : H.get(k.id)!.conditions, blood_group: H.get(k.id)?.blood_group ?? "" })).filter((x) => x.allergy || x.condition);
-  return { label: secLabel(sm.get(sectionId) ?? null), students: kids.length, alerts: items.length, allergies: items.filter((x) => x.allergy).length, conditions: items.filter((x) => x.condition).length, items };
+  const A = await alertsFor(inst, kids.map((k) => k.id));
+  const items = kids.flatMap((k) => { const a = A.get(k.id); return a ? [{ id: k.id, roll_no: k.roll_no, name: k.name, alert: a.alert, what_to_do: a.what_to_do, severe: a.severe }] : []; });
+  return { label: secLabel(sm.get(sectionId) ?? null), students: kids.length, alerts: items.length, severe: items.filter((x) => x.severe).length, items };
 }
 
 // ═════════════ house points ═════════════

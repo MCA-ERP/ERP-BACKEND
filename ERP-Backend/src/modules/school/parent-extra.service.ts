@@ -3,6 +3,7 @@ import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
 import { roster } from "./student-mgmt.service";
+import { forDesk, HEALTH_LEADERS, isHealthRequest } from "../health/health-rules";
 
 /** Parent requests, parent feedback and complaints, and parent app sign-ins for one school. */
 const one = <T>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
@@ -19,7 +20,8 @@ const FIRST: Record<string, string> = { leave: "Pending", correction: "Pending",
 
 interface Req { id: string; code: string; kind: string; guardian_id: string; student_id: string | null; req_type: string | null; details: string; current_number: string | null; new_number: string | null; reason: string | null; raised_on: string; status: string; guardians: { full_name: string; phone: string } | { full_name: string; phone: string }[] | null }
 
-export async function listRequests(inst: string, kind: string) {
+/** `role` is the reader's: only school leaders see what a health or counselling request says. */
+export async function listRequests(inst: string, kind: string, role = "") {
   if (!RK[kind]) throw new HttpError(404, "Unknown request type.");
   const [rows, ro] = await Promise.all([
     supabaseAdmin.from("parent_requests").select("*, guardians:guardian_id(full_name, phone)").eq("institution_id", inst).eq("kind", kind).order("raised_on", { ascending: false }).order("created_at", { ascending: false }).limit(2000),
@@ -28,16 +30,18 @@ export async function listRequests(inst: string, kind: string) {
   const kids = new Map(ro.items.map((r) => [r.id, r]));
   return {
     statuses: RK[kind],
-    items: (check(rows) as unknown as Req[]).map((r) => {
+    items: (check(rows) as unknown as Req[]).map((raw) => {
+      const r = forDesk(raw, role);
       const s = r.student_id ? kids.get(r.student_id) : undefined;
-      return { document: (r as { attachment_name?: string | null }).attachment_name ?? "", id: r.id, code: r.code, req_type: r.req_type ?? "", details: r.details, current_number: r.current_number ?? "", new_number: r.new_number ?? "", reason: r.reason ?? "", raised_on: r.raised_on, status: r.status, parent: one(r.guardians)?.full_name ?? "", student: s?.name ?? "", student_id: r.student_id, class_label: s?.class_label ?? "" };
+      return { private: r.private, document: r.private ? "" : (r as { attachment_name?: string | null }).attachment_name ?? "", id: r.id, code: r.code, req_type: r.req_type ?? "", details: r.details, current_number: r.current_number ?? "", new_number: r.new_number ?? "", reason: r.reason ?? "", raised_on: r.raised_on, status: r.status, parent: one(r.guardians)?.full_name ?? "", student: s?.name ?? "", student_id: r.student_id, class_label: s?.class_label ?? "" };
     }),
   };
 }
 
 /** A short-lived link to the document a parent attached to a request of this school. */
-export async function requestDocument(inst: string, id: string) {
-  const r = check(await supabaseAdmin.from("parent_requests").select("attachment_path").eq("id", id).eq("institution_id", inst).maybeSingle()) as { attachment_path: string | null } | null;
+export async function requestDocument(inst: string, id: string, role = "") {
+  const r = check(await supabaseAdmin.from("parent_requests").select("req_type, attachment_path").eq("id", id).eq("institution_id", inst).maybeSingle()) as { req_type: string | null; attachment_path: string | null } | null;
+  if (r && isHealthRequest(r.req_type) && !HEALTH_LEADERS.includes(role)) throw new HttpError(403, "Only the school nurse, counsellor and school leaders open health documents.");
   if (!r?.attachment_path) throw new HttpError(404, "No document is attached.");
   const link = await supabaseAdmin.storage.from("parent-request-docs").createSignedUrl(r.attachment_path, 120);
   if (link.error || !link.data) throw new HttpError(502, "Could not open the document.");
@@ -93,10 +97,11 @@ async function linkChild(inst: string, guardianId: string, details: string): Pro
   return child.id;
 }
 
-export async function setRequestStatus(inst: string, id: string, body: unknown) {
+export async function setRequestStatus(inst: string, id: string, body: unknown, role = "") {
   const { status } = z.object({ status: z.string() }).strict().parse(body);
   const r = check(await supabaseAdmin.from("parent_requests").select("id, kind, status, guardian_id, new_number, req_type, details").eq("id", id).eq("institution_id", inst).maybeSingle()) as { id: string; kind: string; status: string; guardian_id: string; new_number: string | null; req_type: string | null; details: string } | null;
   if (!r) throw new HttpError(404, "Request not found.");
+  if (isHealthRequest(r.req_type) && !HEALTH_LEADERS.includes(role)) throw new HttpError(403, "The school nurse or counsellor answers this request.");
   if (!RK[r.kind].includes(status)) throw new HttpError(400, "That status is not available for this request.");
   if (["Approved", "Rejected", "Declined", "Booked", "Pass issued"].includes(r.status)) throw new HttpError(409, "This request is already closed.");
   if (r.kind === "mobile") {
