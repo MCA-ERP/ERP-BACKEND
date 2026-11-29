@@ -2,7 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent } from "./student-mgmt.service";
 import { staffList } from "./attendance2.service";
 
 /** Activities and events. Simple lists share one config-driven reader/writer; houses and event management are bespoke. */
@@ -58,7 +58,7 @@ export async function addHouse(inst: string, input: unknown) {
 export async function awardPoints(inst: string, input: unknown) {
   const i = z.object({ student_id: uid, house_id: uid, points: z.number().int().min(1).max(100), reason: z.string().trim().min(3, "Say what it is for.").max(160), awarded_by: z.string().trim().max(80).optional() }).strict().parse(input);
   if (!check(await supabaseAdmin.from("act_houses").select("id").eq("id", i.house_id).eq("institution_id", inst).maybeSingle())) throw new HttpError(404, "House not found.");
-  const s = (await roster(inst)).items.find((x) => x.id === i.student_id); if (!s) throw new HttpError(404, "Student not found.");
+  const s = await rosterStudent(inst, i.student_id); if (!s) throw new HttpError(404, "Student not found.");
   return check(await supabaseAdmin.from("act_house_points").insert({ institution_id: inst, house_id: i.house_id, student_id: i.student_id, student_label: `${s.name} · ${s.class_label}`, points: i.points, reason: i.reason, awarded_by: i.awarded_by ?? "School office" }).select("id").single());
 }
 

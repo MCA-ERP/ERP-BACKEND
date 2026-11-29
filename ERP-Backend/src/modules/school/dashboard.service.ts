@@ -3,8 +3,8 @@ import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
 
 /**
- * The School Admin dashboard. Everything is counted from the school's own records. Attendance, fees and admissions have no
- * records yet (those modules are not built), so they are reported as "not recorded" instead of invented.
+ * The School Admin dashboard's student, staff, academic and activity counts. Attendance, fees and admissions figures are in
+ * dashboard-live.service.
  */
 const NOT_STAFF = ["Parent", "Student"];
 const TEACHING = ["Faculty", "ClassTeacher"];
@@ -131,31 +131,6 @@ export async function staffStats(inst: string, q: { tab?: string; search?: strin
     list: inTab.filter((s) => (!q.type || s.type === q.type) && (!term || `${s.name} ${s.designation} ${s.email}`.toLowerCase().includes(term))),
     sample_of: inTab.length,
   };
-}
-
-// ═════════════ attendance and admissions: nothing recorded yet ═════════════
-export async function attendanceOverview(inst: string, yearId?: string) {
-  const { years, year } = await pickYear(inst, yearId);
-  const [grades, sections] = await Promise.all([
-    supabaseAdmin.from("grades").select("id, name, sort_order").eq("institution_id", inst).eq("is_active", true).order("sort_order"),
-    year ? supabaseAdmin.from("sections").select("id, name, capacity, grade_id, class_teacher_id").eq("institution_id", inst).eq("academic_year_id", year.id) : Promise.resolve({ data: [] }),
-  ]);
-  const enrol = year ? await enrolments(inst, year.id) : [];
-  const gradeList = (grades.data ?? []) as { id: string; name: string }[];
-  const sectionList = (sections.data ?? []) as { id: string; name: string; grade_id: string }[];
-  const strength = new Map<string, number>();
-  for (const e of enrol) { const sec = one(e.sections)?.name; const g = one(e.grades); if (g) strength.set(`${g.id}|${sec ?? ""}`, (strength.get(`${g.id}|${sec ?? ""}`) ?? 0) + 1); }
-  return {
-    years, year, recorded: false,
-    classes: gradeList.map((g) => ({ label: g.name })),
-    sections: sectionList.map((s) => { const g = gradeList.find((x) => x.id === s.grade_id); return { section: `${g?.name ?? ""} ${s.name}`.trim(), students: strength.get(`${s.grade_id}|${s.name}`) ?? 0 }; }),
-  };
-}
-
-export async function admissionOverview(inst: string, yearId?: string) {
-  const { years, year } = await pickYear(inst, yearId);
-  const admitted = year ? (await enrolments(inst, year.id)).filter((e) => { const d = e.students?.admission_date ?? e.enrolled_on; return d >= year.start_date && d <= year.end_date; }).length : 0;
-  return { years, year, recorded: false, funnel: { enquiries: 0, applications: 0, tested: 0, approved: 0, admitted: admitted } };
 }
 
 // ═════════════ main dashboard ═════════════

@@ -1,5 +1,8 @@
 import { Request, Response, NextFunction } from "express";
-import { supabaseAdmin, supabasePublic } from "../../db/client";
+import { supabaseAdmin } from "../../db/client";
+import { onInvalidate } from "../lib/cache-bus";
+import { TtlCache } from "../lib/ttl-cache";
+import { authCacheMs, verifyAccessToken, type Verification } from "../lib/token-identity";
 import { getRolePermissions, getRoleModuleLimit } from "../lib/permissions";
 import { getEntitlements } from "../lib/entitlements";
 import { checkSession, sessionIdOf } from "../lib/sessions";
@@ -30,6 +33,8 @@ declare global {
   namespace Express {
     interface Request {
       user?: AuthenticatedUser;
+      /** The token check already done for this request (the rate limiter needs it before the routes do). */
+      verification?: { token: string; result: Verification };
     }
   }
 }
@@ -43,6 +48,54 @@ function bootstrapSuperAdmins(): string[] {
     .split(",")
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
+}
+
+interface ProfileRow {
+  id: string;
+  status: string | null;
+  must_change_password: boolean | null;
+  role_id: string;
+  institution_id: string | null;
+  campus_id: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  admin_access?: Record<string, boolean> | null;
+  roles: unknown;
+}
+
+const profiles = new TtlCache<ProfileRow | null>();
+/** Profile id to sign-in id, so that a change to one person's profile does not mean searching everyone's. */
+const signInOf = new Map<string, string>();
+onInvalidate("profile", (key) => {
+  if (!key) return profiles.clear();
+  profiles.delete(signInOf.get(key) ?? key);
+  profiles.veto((p, authId) => authId === key || p?.id === key);
+});
+
+/**
+ * The caller's profile, kept as briefly as the token check. Only an account in good standing is kept, so switching an
+ * account back on or replacing a temporary password works at once; a change made through the API clears it
+ * (see lib/write-watch).
+ */
+function loadProfile(authUserId: string): Promise<ProfileRow | null> {
+  return profiles.get(
+    authUserId,
+    async () => {
+      const { data } = await supabaseAdmin
+        .from("user_profiles")
+        .select("id, status, must_change_password, role_id, institution_id, campus_id, first_name, last_name, admin_access, roles:role_id(name, display_name, data_scope)")
+        .eq("auth_user_id", authUserId)
+        .maybeSingle();
+      const row = data as unknown as ProfileRow | null;
+      if (signInOf.size > 100_000) {
+        signInOf.clear();
+        profiles.clear();
+      }
+      if (row?.id) signInOf.set(row.id, authUserId);
+      return row;
+    },
+    (p) => (p && (!p.status || p.status === "active") && p.must_change_password !== true && (p.roles as { name?: string } | null)?.name ? authCacheMs() : 0)
+  );
 }
 
 /**
@@ -59,10 +112,11 @@ export async function authGuard(req: Request, res: Response, next: NextFunction)
   }
 
   try {
-    const { data: authData, error: authError } = await supabasePublic.auth.getUser(token);
+    const verified = req.verification?.token === token ? req.verification.result : await verifyAccessToken(token);
 
-    if (authError || !authData.user) {
-      res.status(401).json({ error: "Invalid or expired authentication token." });
+    if (!verified.ok) {
+      if (verified.reason === "unavailable") res.status(503).json({ error: "Sign-in could not be checked just now. Please try again." });
+      else res.status(401).json({ error: "Invalid or expired authentication token." });
       return;
     }
 
@@ -75,17 +129,14 @@ export async function authGuard(req: Request, res: Response, next: NextFunction)
       }
     }
 
-    const authUserId = authData.user.id;
-    const email = (authData.user.email || "").toLowerCase();
+    const authUserId = verified.user.id;
+    const email = (verified.user.email || "").toLowerCase();
 
-    const { data: profile } = await supabaseAdmin
-      .from("user_profiles")
-      .select("id, status, must_change_password, role_id, institution_id, campus_id, first_name, last_name, admin_access, roles:role_id(name, display_name, data_scope)")
-      .eq("auth_user_id", authUserId)
-      .maybeSingle();
+    const profile = await loadProfile(authUserId);
 
     if (!profile) {
-      if (email && bootstrapSuperAdmins().includes(email)) {
+      // the first administrator: only an email address that has been confirmed counts
+      if (email && verified.user.email_confirmed_at && bootstrapSuperAdmins().includes(email)) {
         req.user = {
           id: authUserId,
           email,
@@ -138,6 +189,12 @@ export async function authGuard(req: Request, res: Response, next: NextFunction)
       if (limit) modules = modules.filter((m) => limit.includes(m));
     }
 
+    // a temporary password (known to whoever made the account) opens nothing but the sign-in routes until it is replaced
+    if (profile.must_change_password === true && !(req.originalUrl ?? "").startsWith("/api/v1/auth/")) {
+      res.status(403).json({ error: "Set your own password before using the portal.", code: "PASSWORD_CHANGE_REQUIRED" });
+      return;
+    }
+
     req.user = {
       id: authUserId,
       profileId: profile.id,
@@ -147,9 +204,9 @@ export async function authGuard(req: Request, res: Response, next: NextFunction)
       email,
       role: roleData.name,
       roleDisplayName: roleData.display_name || roleData.name,
-      institutionId: profile.institution_id,
-      campusId: profile.campus_id,
-      permissions: limitAdminPermissions(await getRolePermissions(profile.role_id), roleData.name, (profile as { admin_access?: Record<string, boolean> }).admin_access),
+      institutionId: profile.institution_id ?? undefined,
+      campusId: profile.campus_id ?? undefined,
+      permissions: limitAdminPermissions(await getRolePermissions(profile.role_id), roleData.name, profile.admin_access ?? undefined),
       modules,
       mustChangePassword: profile.must_change_password === true,
     };

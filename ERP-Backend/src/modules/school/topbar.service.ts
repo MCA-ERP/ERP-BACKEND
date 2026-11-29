@@ -31,13 +31,24 @@ export async function search(inst: string, raw: unknown, canStudents: boolean, c
 
 interface Alert { key: string; severity: "critical" | "warning" | "info"; title: string; detail: string; count: number; href: string }
 
+// each kind of parent request: its tab under Parents → Parent Requests, and how the bell names one and many
+const PARENT_REQUESTS: { key: string; tab: string; one: string; many: string; detail: string }[] = [
+  { key: "link", tab: "other-requests", one: "request to link a child", many: "requests to link a child", detail: "Check and approve, then link the student in Family Mapping" },
+  { key: "leave", tab: "leave-requests", one: "parent leave request", many: "parent leave requests", detail: "Approve or reject" },
+  { key: "correction", tab: "profile-corrections", one: "profile correction request", many: "profile correction requests", detail: "Approve or reject" },
+  { key: "mobile", tab: "mobile-number-changes", one: "mobile number change", many: "mobile number changes", detail: "Verify the new number, then approve" },
+  { key: "other", tab: "other-requests", one: "other parent request", many: "other parent requests", detail: "Approve or reject" },
+  { key: "app", tab: "from-the-apps", one: "request from the parent app", many: "requests from the parent app", detail: "Approve or decline" },
+];
+
 /** What needs the school's attention, worked out from live data so an item disappears once it is dealt with. */
-export async function notifications(inst: string, admin: boolean) {
+export async function notifications(inst: string, admin: boolean, parentDesk: boolean) {
   const alerts: Alert[] = [];
-  const [ann, staffLeave, studentLeave] = await Promise.all([
+  const [ann, staffLeave, studentLeave, parentRows] = await Promise.all([
     listSchoolAnnouncements(inst).catch(() => [] as unknown[]),
     admin ? supabaseAdmin.from("leave_requests").select("id", { count: "exact", head: true }).eq("institution_id", inst).eq("status", "Pending") : Promise.resolve({ count: 0 }),
     admin ? supabaseAdmin.from("student_leaves").select("id", { count: "exact", head: true }).eq("institution_id", inst).eq("status", "Pending") : Promise.resolve({ count: 0 }),
+    parentDesk ? supabaseAdmin.from("parent_requests").select("kind, req_type").eq("institution_id", inst).in("status", ["Pending", "Code sent", "Number verified", "Sent"]).limit(1000) : Promise.resolve({ data: [], error: null }),
   ]);
   const unread = (ann as { read?: boolean; title?: string }[]).filter((a) => !a.read);
   if (unread.length) alerts.push({ key: "announcements", severity: "info", title: unread.length === 1 ? "New announcement" : `${unread.length} new announcements`, detail: unread[0].title ?? "From the platform team", count: unread.length, href: "/school" });
@@ -45,5 +56,10 @@ export async function notifications(inst: string, admin: boolean) {
   if (sl) alerts.push({ key: "staff-leave", severity: "warning", title: `${sl} staff leave ${sl === 1 ? "request" : "requests"} waiting`, detail: "Approve or send back", count: sl, href: "/school/hr/leave-management" });
   const stl = (studentLeave as { count: number | null }).count ?? 0;
   if (stl) alerts.push({ key: "student-leave", severity: "warning", title: `${stl} student leave ${stl === 1 ? "request" : "requests"} waiting`, detail: "Approve or reject", count: stl, href: "/school/attendance/leave-management" });
+  const waiting = (check(parentRows) ?? []) as { kind: string; req_type: string | null }[];
+  for (const p of PARENT_REQUESTS) {
+    const n = waiting.filter((r) => (r.kind === "other" && r.req_type === "Link child" ? "link" : r.kind) === p.key).length;
+    if (n) alerts.push({ key: `parent-${p.key}`, severity: "warning", title: `${n} ${n === 1 ? p.one : p.many} waiting`, detail: p.detail, count: n, href: `/school/parents/parent-requests?tab=${p.tab}` });
+  }
   return { alerts, total: alerts.reduce((n, a) => n + a.count, 0) };
 }

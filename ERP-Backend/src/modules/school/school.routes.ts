@@ -2,13 +2,14 @@ import { moduleGate } from "../../lib/portal-modules";
 import express, { Router, Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import { authGuard } from "../../middleware/authGuard";
-import { requirePermission, requireRoles } from "../../middleware/rbacGuard";
+import { requirePermission, requireRoles, staffOnly } from "../../middleware/rbacGuard";
 import { assertHrMayChange } from "./protected-staff";
 import { check } from "../../lib/db";
 import { requireInstitutionId } from "../../lib/tenant";
 import { HttpError, sendError } from "../../lib/http-error";
 import * as svc from "./school.service";
 import * as dash from "./dashboard.service";
+import * as live from "./dashboard-live.service";
 import * as fo from "./front-office.service";
 import * as sm2 from "./student-mgmt.service";
 import * as sx from "./student-extra.service";
@@ -80,6 +81,8 @@ export const schoolRouter = Router();
 
 // Everything here is the school's own setup data; SuperAdmin must say which school via ?institution_id=
 schoolRouter.use(authGuard);
+// families (parents, students, applicants) never reach staff routes: parents and applicants have their own portals
+schoolRouter.use(staffOnly);
 schoolRouter.use(moduleGate);
 
 const manage = requirePermission("academics.setup.manage");
@@ -131,11 +134,14 @@ const requireSelf = (req: Request, res: Response, next: NextFunction) => {
 
 // ── dashboard ──
 const q = (req: Request, k: string) => (typeof req.query[k] === "string" ? (req.query[k] as string) : undefined);
-schoolRouter.get("/dashboard/overview", view, h((req, _res, inst) => dash.overview(inst, q(req, "year"))));
+// figures with money or families' contacts are only worked out for the roles that may see them
+const viewer = (req: Request): live.Viewer => ({ role: req.user?.role ?? "", modules: req.user?.modules ?? [] });
+schoolRouter.get("/dashboard/overview", view, h((req, _res, inst) => live.overview(inst, q(req, "year"), viewer(req))));
+schoolRouter.get("/dashboard/kpis", view, h((req, _res, inst) => live.kpis(inst, q(req, "year"), viewer(req))));
 schoolRouter.get("/dashboard/students", view, h((req, _res, inst) => dash.studentStats(inst, { year: q(req, "year"), tab: q(req, "tab"), search: q(req, "search"), grade: q(req, "grade"), gender: q(req, "gender") })));
-schoolRouter.get("/dashboard/staff", view, h((req, _res, inst) => dash.staffStats(inst, { tab: q(req, "tab"), search: q(req, "search"), type: q(req, "type") })));
-schoolRouter.get("/dashboard/attendance", view, h((req, _res, inst) => dash.attendanceOverview(inst, q(req, "year"))));
-schoolRouter.get("/dashboard/admissions", view, h((req, _res, inst) => dash.admissionOverview(inst, q(req, "year"))));
+schoolRouter.get("/dashboard/staff", view, h((req, _res, inst) => live.staff(inst, { tab: q(req, "tab"), search: q(req, "search"), type: q(req, "type") })));
+schoolRouter.get("/dashboard/attendance", view, h((req, _res, inst) => live.attendance(inst, q(req, "year"), q(req, "date"))));
+schoolRouter.get("/dashboard/admissions", view, h((req, _res, inst) => live.admissions(inst, q(req, "year"), viewer(req))));
 schoolRouter.get("/dashboard/academics", view, h((req, _res, inst) => dash.academicOverview(inst, q(req, "year"))));
 schoolRouter.get("/dashboard/activity", view, h((req, _res, inst) => dash.recentActivity(inst, { tab: q(req, "tab"), search: q(req, "search") })));
 
@@ -217,6 +223,7 @@ schoolRouter.post(par + "/messages", staffDesk, h(async (req, res, inst) => { re
 schoolRouter.patch(par + "/messages/:id", staffDesk, h((req, _res, inst) => pr.setMessageStatus(inst, uuid(req), req.body)));
 schoolRouter.get(par + "/requests/:kind", view, h(async (req, _res, inst) => px.listRequests(inst, String(req.params.kind))));
 schoolRouter.post(par + "/requests", staffDesk, h(async (req, res, inst) => { res.status(201); return { item: await px.addRequest(inst, req.body, req.user?.profileId) }; }));
+schoolRouter.get(par + "/requests/:id/document", requireRoles("InstitutionAdmin", "Principal", "VicePrincipal", "Registrar"), h((req, _res, inst) => px.requestDocument(inst, uuid(req))));
 schoolRouter.patch(par + "/requests/:id", staffDesk, h((req, _res, inst) => px.setRequestStatus(inst, uuid(req), req.body)));
 schoolRouter.get(par + "/feedback", view, h((req, _res, inst) => px.listFeedback(inst, typeof req.query.kind === "string" ? req.query.kind : undefined)));
 schoolRouter.post(par + "/feedback", staffDesk, h(async (req, res, inst) => { res.status(201); return { item: await px.addFeedback(inst, req.body, req.user?.profileId) }; }));
@@ -460,6 +467,7 @@ schoolRouter.get(fee + "/payments", finDesk, h((req, _res, inst) => fe.payments(
 schoolRouter.get(fee + "/receipt/:id", finDesk, h((req, _res, inst) => fe.receipt(inst, uuid(req))));
 schoolRouter.get(fee + "/concessions", finDesk, h((_req, _res, inst) => fe.concessions(inst)));
 schoolRouter.post(fee + "/concessions", finDesk, h(async (req, res, inst) => { res.status(201); return fe.addConcession(inst, req.body); }));
+schoolRouter.get(fee + "/concessions/:id/document", finDesk, h((req, _res, inst) => fe.concessionDocument(inst, uuid(req))));
 schoolRouter.patch(fee + "/concessions/:id", adminOnly, h((req, _res, inst) => fe.decideConcession(inst, uuid(req), req.body)));
 schoolRouter.get(fee + "/installments", finDesk, h((_req, _res, inst) => fe.installments(inst)));
 schoolRouter.put(fee + "/installments", adminOnly, h((req, _res, inst) => fe.saveInstallments(inst, req.body)));
@@ -872,6 +880,7 @@ schoolRouter.get("/health/profiles", adminOnly, h((req, _res, inst) => cam.healt
 schoolRouter.put("/health/profiles/:id", adminOnly, h((req, _res, inst) => cam.saveHealth(inst, uuid(req), req.body)));
 schoolRouter.put("/health/vaccines/:id", adminOnly, h((req, _res, inst) => cam.saveVaccines(inst, uuid(req), req.body)));
 schoolRouter.post("/health/vaccines/:id/remind", adminOnly, h((req, _res, inst) => cam.remindParent(inst, uuid(req))));
+schoolRouter.get("/health/updates/:id/document", adminOnly, h((req, _res, inst) => cam.healthDocument(inst, uuid(req))));
 schoolRouter.post("/health/updates/:id/decide", adminOnly, h((req, _res, inst) => cam.decideHealthUpdate(inst, uuid(req), req.body)));
 schoolRouter.get("/health/visits", adminOnly, h((req, _res, inst) => cam.medicalVisits(inst)));
 schoolRouter.post("/health/visits", adminOnly, h(async (req, res, inst) => { res.status(201); return cam.addVisit(inst, req.body); }));
@@ -966,7 +975,7 @@ schoolRouter.put("/boards", adminOnly, h((req, _res, inst) => ac.saveBoard(inst,
 schoolRouter.get(par + "/:id", view, h((req, _res, inst) => pr.getParent(inst, uuid(req))));
 schoolRouter.put(par + "/:id", staffDesk, h((req, _res, inst) => pr.saveParent(inst, uuid(req), req.body)));
 schoolRouter.post(par + "/:id/link", staffDesk, h((req, _res, inst) => pr.linkStudent(inst, uuid(req), req.body)));
-schoolRouter.put(par + "/:id/login", staffDesk, h((req, _res, inst) => pr.setLogin(inst, uuid(req), req.body)));
+schoolRouter.put(par + "/:id/login", staffDesk, h(async (req, _res, inst) => pr.setLogin(inst, uuid(req), req.body, await actorName(req), req.user?.role)));
 schoolRouter.get("/alumni", view, h((_req, _res, inst) => pr.listAlumni(inst)));
 schoolRouter.post("/alumni", staffDesk, h(async (req, res, inst) => { res.status(201); return { item: await pr.addAlumnus(inst, req.body) }; }));
 schoolRouter.post("/alumni/events", staffDesk, h(async (req, res, inst) => { res.status(201); return { item: await pr.addAlumniEvent(inst, req.body) }; }));
@@ -975,7 +984,7 @@ schoolRouter.post("/alumni/events", staffDesk, h(async (req, res, inst) => { res
 schoolRouter.post("/assist/chat", view, h(async (req, _res, inst) => {
   const { messages, page } = z.object({ messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().trim().min(1).max(4000) })).min(1).max(20), page: z.string().trim().max(200).optional() }).parse(req.body);
   if (messages[messages.length - 1].role !== "user") throw new HttpError(400, "Ask a question first.");
-  return schoolChat(messages, page, req.user?.profileId ?? "anonymous", inst, req.user?.roleDisplayName ?? "", req.user?.role === "SuperAdmin" ? null : (req.user?.modules ?? []));
+  return schoolChat(messages, page, req.user?.profileId ?? "anonymous", inst, req.user?.roleDisplayName ?? "", req.user?.role === "SuperAdmin" ? null : (req.user?.modules ?? []), req.user?.role ?? "");
 }));
 schoolRouter.post("/assist/transcribe", view, express.raw({ type: "audio/*", limit: "2mb" }), h(async (req, _res) => {
   const mime = String(req.headers["content-type"] ?? "audio/webm").split(";")[0];
@@ -1061,7 +1070,7 @@ schoolRouter.patch("/subjects/:id", manage, h(async (req, _res, inst) => ({
 
 // the top bar: search box and bell
 schoolRouter.get("/topbar/search", h((req, _res, inst) => topbar.search(inst, req.query.q, ["InstitutionAdmin", "Principal", "VicePrincipal", "Teacher", "Accountant", "Receptionist"].includes(req.user?.role ?? "") || (req.user?.permissions ?? []).includes("sis.student.view"), ["InstitutionAdmin", "Principal", "VicePrincipal"].includes(req.user?.role ?? ""))));
-schoolRouter.get("/topbar/notifications", h((req, _res, inst) => topbar.notifications(inst, ["InstitutionAdmin", "Principal", "VicePrincipal"].includes(req.user?.role ?? ""))));
+schoolRouter.get("/topbar/notifications", h((req, _res, inst) => topbar.notifications(inst, ["InstitutionAdmin", "Principal", "VicePrincipal"].includes(req.user?.role ?? ""), ["InstitutionAdmin", "Principal", "VicePrincipal", "Registrar", "AdmissionsHead"].includes(req.user?.role ?? ""))));
 
 // Announcements from the platform team (any signed-in school user)
 schoolRouter.get("/announcements", h((_req, _res, inst) => listSchoolAnnouncements(inst).then((announcements) => ({ announcements }))));

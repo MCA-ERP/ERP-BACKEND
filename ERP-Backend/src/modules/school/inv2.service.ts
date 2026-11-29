@@ -2,7 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent } from "./student-mgmt.service";
 import { items } from "./lib2.service";
 import { orders } from "./inv.service";
 
@@ -119,7 +119,7 @@ export async function addStoreBill(inst: string, input: unknown) {
   const i = z.object({ student_id: uid.nullable().optional(), paid_by: z.enum(["Cash", "UPI", "Card", "Online"]), sold_at: z.enum(["Counter", "Parent app"]), lines: z.array(z.object({ item_id: uid, qty: z.number().int().min(1).max(10000) }).strict()).min(1, "Add at least one item.").max(30) }).strict().parse(input);
   const it = new Map((await items(inst)).items.map((x) => [x.id, x])); if (i.lines.some((l) => !it.has(l.item_id))) throw new HttpError(404, "Item not found."); if (new Set(i.lines.map((l) => l.item_id)).size !== i.lines.length) throw new HttpError(400, "An item is listed twice.");
   for (const l of i.lines) if (it.get(l.item_id)!.in_stock < l.qty) throw new HttpError(409, `Only ${it.get(l.item_id)!.in_stock} of ${it.get(l.item_id)!.name} in stock.`);
-  if (i.student_id && !(await roster(inst)).items.some((x) => x.id === i.student_id)) throw new HttpError(404, "Student not found.");
+  if (i.student_id && !(await rosterStudent(inst, i.student_id))) throw new HttpError(404, "Student not found.");
   const amount = i.lines.reduce((n, l) => n + l.qty * it.get(l.item_id)!.unit_price, 0);
   const b = check(await supabaseAdmin.from("store_bills").insert({ institution_id: inst, student_id: i.student_id ?? null, amount, paid_by: i.paid_by, sold_at: i.sold_at, sold_on: today() }).select("id, code").single()) as { id: string; code: string };
   check(await supabaseAdmin.from("store_bill_lines").insert(i.lines.map((l) => ({ bill_id: b.id, item_id: l.item_id, qty: l.qty, price: it.get(l.item_id)!.unit_price }))).select("bill_id"));

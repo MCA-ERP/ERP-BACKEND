@@ -10,7 +10,7 @@ const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const blank = <T>(v: T | "" | undefined) => (v === "" || v === undefined ? null : v);
 
 interface Year { id: string; name: string; is_current: boolean }
-async function currentYear(inst: string): Promise<Year | null> {
+export async function currentYear(inst: string): Promise<Year | null> {
   const rows = check(await supabaseAdmin.from("academic_years").select("id, name, is_current").eq("institution_id", inst).order("start_date", { ascending: false })) as Year[];
   return rows.find((y) => y.is_current) ?? rows[0] ?? null;
 }
@@ -21,9 +21,12 @@ interface EnrolRow {
   sections: { name: string } | { name: string }[] | null;
   students: { id: string; registration_no: string; first_name: string; last_name: string; gender: string | null; status: string; deleted_at: string | null } | { id: string; registration_no: string; first_name: string; last_name: string; gender: string | null; status: string; deleted_at: string | null }[] | null;
 }
+const ENROL_COLS = "id, student_id, roll_no, status, grade_id, section_id, grades:grade_id(name, sort_order), sections:section_id(name), students:student_id(id, registration_no, first_name, last_name, gender, status, deleted_at)";
+const enrolmentQuery = (inst: string, yearId: string) => supabaseAdmin.from("student_enrollments").select(ENROL_COLS).eq("institution_id", inst).eq("academic_year_id", yearId);
 async function enrolments(inst: string, yearId: string): Promise<EnrolRow[]> {
-  return check(await supabaseAdmin.from("student_enrollments").select("id, student_id, roll_no, status, grade_id, section_id, grades:grade_id(name, sort_order), sections:section_id(name), students:student_id(id, registration_no, first_name, last_name, gender, status, deleted_at)").eq("institution_id", inst).eq("academic_year_id", yearId).limit(10000)) as unknown as EnrolRow[];
+  return check(await enrolmentQuery(inst, yearId).limit(10000)) as unknown as EnrolRow[];
 }
+const isUuid = (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const row = (e: EnrolRow) => {
   const s = one(e.students)!;
   const g = one(e.grades);
@@ -40,6 +43,17 @@ export async function roster(inst: string) {
 }
 
 // ═════════════ one student ═════════════
+/** The roster entry of one student, read on its own: undefined when they are not enrolled in this school this year. */
+export async function rosterStudent(inst: string, studentId: string, year?: Year | null) {
+  // anything that is not an id matches nobody (and must not reach the database as a filter)
+  if (!isUuid(studentId)) return undefined;
+  const y = year === undefined ? await currentYear(inst) : year;
+  if (!y) return undefined;
+  const found = check(await enrolmentQuery(inst, y.id).eq("student_id", studentId).limit(1)) as unknown as EnrolRow[];
+  const e = found.find((x) => x.student_id === studentId);
+  return e && one(e.students) && !one(e.students)!.deleted_at ? row(e) : undefined;
+}
+
 export async function getStudent(inst: string, id: string) {
   const s = check(await supabaseAdmin.from("students").select("id, registration_no, roll_no, first_name, last_name, gender, date_of_birth, status, campuses:campus_id(name)").eq("id", id).eq("institution_id", inst).maybeSingle()) as unknown as { id: string; registration_no: string; roll_no: string | null; first_name: string; last_name: string; gender: string | null; date_of_birth: string | null; status: string; campuses: { name: string } | { name: string }[] | null } | null;
   if (!s) throw new HttpError(404, "Student not found.");
@@ -48,7 +62,7 @@ export async function getStudent(inst: string, id: string) {
     supabaseAdmin.from("student_guardians").select("relation, can_pick_up, guardians:guardian_id(id, full_name, phone, email, occupation, qualification, annual_income)").eq("student_id", id),
     currentYear(inst),
   ]);
-  const enrol = y ? ((await enrolments(inst, y.id)).find((e) => e.student_id === id) ?? null) : null;
+  const enrol = y ? ((check(await enrolmentQuery(inst, y.id).eq("student_id", id).limit(1)) as unknown as EnrolRow[]).find((e) => e.student_id === id) ?? null) : null;
   const prof = (p.data ?? {}) as Record<string, string | null>;
   const guardians = ((g.data ?? []) as unknown as { relation: string; can_pick_up: boolean; guardians: Record<string, string | number | null> | Record<string, string | number | null>[] | null }[]).map((x) => ({ relation: x.relation, can_pick_up: x.can_pick_up, ...(one(x.guardians) ?? {}) }));
   return {

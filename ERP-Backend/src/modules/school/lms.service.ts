@@ -2,7 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent } from "./student-mgmt.service";
 
 /** Homework, assignments, study materials, online classes, online tests, submissions and evaluation. */
 const uid = z.string().uuid();
@@ -86,7 +86,7 @@ export async function listSessions(inst: string) {
   return { items: rows.map((r) => ({ id: r.id, name: r.name, class_label: sec(r.sections), teacher: full(r.who), date: r.session_date, time: r.session_time.slice(0, 5), link: r.link, attended: r.attended_pct, status: r.status })) };
 }
 export async function addSession(inst: string, input: unknown) {
-  const i = z.object({ name: z.string().trim().min(2, "Enter the session.").max(200), section_id: uid, teacher_id: uid.nullable().optional(), session_date: iso, session_time: z.string().regex(/^\d{2}:\d{2}$/, "Choose a time."), link: z.string().trim().max(300).optional() }).strict().parse(input);
+  const i = z.object({ name: z.string().trim().min(2, "Enter the session.").max(200), section_id: uid, teacher_id: uid.nullable().optional(), session_date: iso, session_time: z.string().regex(/^\d{2}:\d{2}$/, "Choose a time."), link: z.string().trim().max(300).regex(/^(https:\/\/\S+)?$/i, "The link must start with https://").optional() }).strict().parse(input);
   await own(inst, i.section_id, null, i.teacher_id);
   return check(await supabaseAdmin.from("online_classes").insert({ institution_id: inst, name: i.name, section_id: i.section_id, teacher_id: i.teacher_id ?? null, session_date: i.session_date, session_time: i.session_time, link: i.link ?? "" }).select("id").single());
 }
@@ -124,7 +124,7 @@ export async function addSubmission(inst: string, input: unknown) {
   const i = z.object({ homework_id: uid, student_id: uid, submitted_on: iso.optional(), status: z.enum(["Submitted", "Pending", "Late"]).optional() }).strict().parse(input);
   const hw = check(await supabaseAdmin.from("homework").select("id, due_on, section_id").eq("id", i.homework_id).eq("institution_id", inst).maybeSingle()) as { id: string; due_on: string; section_id: string } | null;
   if (!hw) throw new HttpError(404, "Homework not found.");
-  const kid = (await roster(inst)).items.find((r) => r.id === i.student_id);
+  const kid = await rosterStudent(inst, i.student_id);
   if (!kid) throw new HttpError(404, "Student not found.");
   if (kid.section_id !== hw.section_id) throw new HttpError(400, "That student isn't in this homework's class.");
   const on = i.submitted_on ?? today();

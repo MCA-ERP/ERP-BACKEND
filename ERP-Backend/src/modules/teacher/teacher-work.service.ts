@@ -1,3 +1,4 @@
+import { privateLink } from "../../lib/private-files";
 import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
@@ -222,10 +223,21 @@ const grade = (p: number) => (p >= 91 ? "A1" : p >= 81 ? "A2" : p >= 71 ? "B1" :
 export async function assignmentMarks(inst: string, me: string, id: string) {
   const [a] = await myAssignments(inst, me, uid.parse(id));
   if (!a || a.status === "Draft") throw new HttpError(404, "Assignment not found.");
-  const [kids, subs, sm] = await Promise.all([pupils(inst, [a.section_id]), supabaseAdmin.from("assignment_submissions").select("student_id, status, marks, feedback, feedback_sent, marks_published, submitted_on").eq("institution_id", inst).eq("assignment_id", id), sectionMap(inst, [a.section_id])]);
+  const [kids, subs, sm] = await Promise.all([pupils(inst, [a.section_id]), supabaseAdmin.from("assignment_submissions").select("student_id, status, marks, feedback, feedback_sent, marks_published, submitted_on, file_name").eq("institution_id", inst).eq("assignment_id", id), sectionMap(inst, [a.section_id])]);
   const S = new Map(((check(subs) ?? []) as { student_id: string; status: string; marks: number | null; feedback: string | null; feedback_sent: boolean; marks_published: boolean }[]).map((s) => [s.student_id, s]));
-  const students = kids.map((k) => { const s = S.get(k.id); const p = s?.marks !== null && s?.marks !== undefined ? Math.round((Number(s.marks) / a.max_marks) * 100) : null; return { student_id: k.id, roll_no: k.roll_no, name: k.name, status: s ? s.status : "Not submitted", marks: s?.marks ?? null, percent: p, grade: p === null ? "" : grade(p), feedback: s?.feedback ?? "", feedback_sent: !!s?.feedback_sent, published: !!s?.marks_published }; });
+  const students = kids.map((k) => { const s = S.get(k.id); const p = s?.marks !== null && s?.marks !== undefined ? Math.round((Number(s.marks) / a.max_marks) * 100) : null; return { file_name: (s as { file_name?: string | null } | undefined)?.file_name ?? "", student_id: k.id, roll_no: k.roll_no, name: k.name, status: s ? s.status : "Not submitted", marks: s?.marks ?? null, percent: p, grade: p === null ? "" : grade(p), feedback: s?.feedback ?? "", feedback_sent: !!s?.feedback_sent, published: !!s?.marks_published }; });
   return { id: a.id, code: a.code, title: a.title, class_label: secLabel(sm.get(a.section_id) ?? null), students_total: kids.length, submitted: S.size, due_on: a.due_on, max_marks: a.max_marks, students, published: students.length > 0 && students.filter((s) => s.marks !== null).every((s) => s.published) && students.some((s) => s.marks !== null) };
+}
+
+/** The file a parent uploaded for a piece of this teacher's own work: a link that expires after two minutes. */
+export async function submissionFile(inst: string, me: string, query: unknown) {
+  const i = z.object({ kind: z.enum(["homework", "assignment"]), work: uid, student: uid }).parse(query);
+  const own = i.kind === "homework" ? (await myHomework(inst, me, [i.work]))[0] : (await myAssignments(inst, me, i.work))[0];
+  if (!own) throw new HttpError(404, "Work not found.");
+  const r = await supabaseAdmin.from(i.kind === "homework" ? "hw_submissions" : "assignment_submissions").select("file_path").eq("institution_id", inst).eq(i.kind === "homework" ? "homework_id" : "assignment_id", i.work).eq("student_id", i.student).maybeSingle();
+  const path = (r.data as { file_path: string | null } | null)?.file_path;
+  if (!path) throw new HttpError(404, "No file is stored for this submission.");
+  return privateLink("student-work", path);
 }
 
 export async function saveMarks(inst: string, me: string, id: string, input: unknown) {
@@ -268,7 +280,7 @@ export async function materials(inst: string, me: string) {
 
 const YT = /^https:\/\/(www\.)?(youtube\.com|youtu\.be)\//i;
 export async function addMaterial(inst: string, me: string, input: unknown) {
-  const i = z.object({ doc_type: z.enum(["PDF", "Document", "Video"]), title: z.string().trim().min(2, "Enter the title.").max(200), section_id: uid, chapter: z.string().trim().max(200).optional(), file_name: z.string().trim().max(150).optional(), size_label: z.string().trim().max(30).optional(), url: z.string().trim().max(300).optional(), shared: z.boolean() }).strict().parse(input);
+  const i = z.object({ doc_type: z.enum(["PDF", "Document", "Video"]), title: z.string().trim().min(2, "Enter the title.").max(200), section_id: uid, chapter: z.string().trim().max(200).optional(), file_name: z.string().trim().max(150).optional(), size_label: z.string().trim().max(30).optional(), url: z.string().trim().max(300).regex(/^(https?:\/\/\S+)?$/i, "The link must start with https://").optional(), shared: z.boolean() }).strict().parse(input);
   const s = await subjectIn(inst, me, i.section_id);
   const f = i.file_name ?? "";
   if (i.doc_type === "PDF" && !/\.pdf$/i.test(f)) throw new HttpError(400, "Choose a PDF file.");

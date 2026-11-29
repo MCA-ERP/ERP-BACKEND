@@ -2,7 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent } from "./student-mgmt.service";
 
 /** Competitive exam programmes, mock tests, readiness, question bank and registrations. */
 const uid = z.string().uuid();
@@ -100,7 +100,7 @@ export async function registrations(inst: string) {
 }
 export async function addRegistration(inst: string, input: unknown) {
   const i = z.object({ student_id: uid, exam: z.string().trim().min(2, "Enter the exam.").max(100), exam_date: iso, fee: z.number().int().min(0).max(100000) }).strict().parse(input);
-  if (!(await roster(inst)).items.some((r) => r.id === i.student_id)) throw new HttpError(404, "Student not found.");
+  if (!(await rosterStudent(inst, i.student_id))) throw new HttpError(404, "Student not found.");
   return check(await supabaseAdmin.from("comp_registrations").insert({ institution_id: inst, ...i, status: i.fee === 0 ? "Registered" : "Fee pending" }).select("id").single());
 }
 export async function setRegistration(inst: string, id: string, input: unknown) {

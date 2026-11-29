@@ -150,6 +150,7 @@ teacherRouter.post("/homework/submissions/remind", hwGate, h(({ inst, me, req })
 teacherRouter.patch("/homework/:id", hwGate, h(({ inst, me, req }) => wk.updateHomework(inst, me, uuid(req), req.body)));
 
 // ── assignments ──
+teacherRouter.get("/work-file", hwGate, h(({ inst, me, req }) => wk.submissionFile(inst, me, req.query)));
 teacherRouter.get("/assignments", hwGate, h(({ inst, me }) => wk.assignmentList(inst, me)));
 teacherRouter.post("/assignments", hwGate, h(({ inst, me, req }) => wk.addAssignment(inst, me, req.body), 201));
 teacherRouter.post("/assignments/:id/assign", hwGate, h(({ inst, me, req }) => wk.assignNow(inst, me, uuid(req))));

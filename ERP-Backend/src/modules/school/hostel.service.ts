@@ -2,7 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent } from "./student-mgmt.service";
 import { staffList } from "./attendance2.service";
 
 /** Hostel: setup, buildings, rooms, beds, allocation, attendance and the mess. */
@@ -85,7 +85,7 @@ export async function allocate(inst: string, input: unknown) {
   const i = z.object({ student_id: uid, bed_id: uid }).strict().parse(input); const s = await load(inst);
   const bed = s.beds.find((b) => b.id === i.bed_id); if (!bed) throw new HttpError(404, "Bed not found."); const room = s.rooms.find((r) => r.id === bed.room_id)!; if (room.maintenance) throw new HttpError(409, "That room is under maintenance.");
   if (s.allocs.some((a) => a.bed_id === i.bed_id)) throw new HttpError(409, "That bed is taken."); if (s.allocs.some((a) => a.student_id === i.student_id)) throw new HttpError(409, "That student already has a bed.");
-  if (!(await roster(inst)).items.some((x) => x.id === i.student_id)) throw new HttpError(404, "Student not found.");
+  if (!(await rosterStudent(inst, i.student_id))) throw new HttpError(404, "Student not found.");
   return check(await supabaseAdmin.from("hostel_allocations").insert({ institution_id: inst, ...i, from_date: today() }).select("id").single());
 }
 export async function allocationAction(inst: string, id: string, input: unknown) {
@@ -154,7 +154,7 @@ export async function dayScholars(inst: string) {
 }
 export async function startMess(inst: string, input: unknown) {
   const i = z.object({ student_id: uid, meals: z.enum(["Lunch", "Lunch + snacks"]), diet: z.enum(["Veg", "Non-veg", "Jain"]), per_month: z.number().int().min(0).max(100000).nullable().optional(), allergy: z.string().trim().max(40).optional() }).strict().parse(input);
-  if (!(await roster(inst)).items.some((x) => x.id === i.student_id)) throw new HttpError(404, "Student not found.");
+  if (!(await rosterStudent(inst, i.student_id))) throw new HttpError(404, "Student not found.");
   check(await supabaseAdmin.from("mess_day_students").upsert({ institution_id: inst, student_id: i.student_id, meals: i.meals, diet: i.diet, per_month: i.per_month ?? null, allergy: i.allergy ?? "", opted: true, since: today() }, { onConflict: "student_id" }).select("id")); return { ok: true };
 }
 export async function stopMess(inst: string, studentId: string) {

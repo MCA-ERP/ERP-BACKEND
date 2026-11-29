@@ -2,7 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { getStudent, roster } from "./student-mgmt.service";
+import { currentYear, getStudent, roster, rosterStudent } from "./student-mgmt.service";
 
 /** Student transfers, behaviour, health, achievements, withdrawals, certificates and reports for one school. */
 const one = <T>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
@@ -49,8 +49,7 @@ export async function listRecords(inst: string, kind: string) {
 export async function addRecord(inst: string, body: unknown, actor?: string) {
   const i = z.object({ kind: z.enum(Object.keys(KINDS) as [string, ...string[]]), student_id: z.string().uuid(), title: txt(300).min(2, "Describe it in a few words."), extra: txt(150).optional(), to_label: txt(80).optional(), to_ref: z.string().uuid().optional(), record_date: date.optional() }).strict().parse(body);
   const s = await getStudent(inst, i.student_id);
-  const ro = await roster(inst);
-  const from = ro.items.find((r) => r.id === i.student_id)?.class_label ?? "";
+  const from = (await rosterStudent(inst, i.student_id))?.class_label ?? "";
   if (i.kind === "transfer_within" && i.to_ref) {
     const sec = check(await supabaseAdmin.from("sections").select("id").eq("id", i.to_ref).eq("institution_id", inst).maybeSingle());
     if (!sec) throw new HttpError(400, "Choose a section of this school.");
@@ -125,8 +124,8 @@ export async function certificateData(inst: string, id: string) {
   const s = await getStudent(inst, id);
   const school = check(await supabaseAdmin.from("institutions").select("name, address, city, board").eq("id", inst).maybeSingle()) as { name: string; address: string | null; city: string | null; board: string | null } | null;
   const father = s.guardians.find((g) => g.relation === "Father") ?? s.guardians[0];
-  const ro = await roster(inst);
-  return { school: { name: school?.name ?? "", place: [school?.address, school?.city].filter(Boolean).join(", "), board: school?.board ?? "" }, year: ro.year?.name ?? "", cert_no: await nextCertNo(inst), student: { name: `${s.personal.first_name} ${s.personal.last_name}`.trim(), registration_no: s.registration_no, class_label: s.academic.class_label, date_of_birth: s.personal.date_of_birth, father: (father as { full_name?: string } | undefined)?.full_name ?? "" } };
+  const year = await currentYear(inst);
+  return { school: { name: school?.name ?? "", place: [school?.address, school?.city].filter(Boolean).join(", "), board: school?.board ?? "" }, year: year?.name ?? "", cert_no: await nextCertNo(inst), student: { name: `${s.personal.first_name} ${s.personal.last_name}`.trim(), registration_no: s.registration_no, class_label: s.academic.class_label, date_of_birth: s.personal.date_of_birth, father: (father as { full_name?: string } | undefined)?.full_name ?? "" } };
 }
 export async function issueCertificate(inst: string, body: unknown, actor?: string) {
   const i = z.object({ student_id: z.string().uuid(), kind: z.enum(CERT), purpose: txt(150).optional(), issued_on: date.optional() }).strict().parse(body);

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent } from "./student-mgmt.service";
 import { everyone } from "./fees2.service";
 import { feeSettings } from "./fees.service";
 import { directory } from "./hr.service";
@@ -128,7 +128,7 @@ async function checkStop(inst: string, routeId: string, stopId: string | null | 
 }
 export async function assign(inst: string, input: unknown) {
   const i = z.object({ student_id: uid, route_id: uid, stop_id: uid.nullable().optional(), from_on: date }).strict().parse(input);
-  if (!(await roster(inst)).items.some((x) => x.id === i.student_id && x.status === "Enrolled")) throw new HttpError(404, "Student not found.");
+  if ((await rosterStudent(inst, i.student_id))?.status !== "Enrolled") throw new HttpError(404, "Student not found.");
   await checkStop(inst, i.route_id, i.stop_id);
   check(await supabaseAdmin.from("tr_allocations").upsert({ student_id: i.student_id, institution_id: inst, route_id: i.route_id, stop_id: i.stop_id ?? null, from_on: i.from_on, status: "Active" }, { onConflict: "student_id" }).select("student_id"));
   await linkFee(inst, i.student_id, true);

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent } from "./student-mgmt.service";
 import { buildLines, dueIso, feeSettings, gradeList, groups, inGroup, moneyPure, yearStart } from "./fees.service";
 
 /** Fees, part 2: pending fees and reminders, fines, receipts, refunds. */
@@ -105,7 +105,7 @@ export async function fines(inst: string) {
 }
 export async function addFine(inst: string, input: unknown, actor?: string) {
   const i = z.object({ student_id: uid, reason: z.string().trim().min(2, "Enter the reason.").max(80), days_late: z.number().int().min(0).max(3650).optional(), amount: z.number().int().min(1).max(1_000_000).optional() }).strict().parse(input);
-  if (!(await roster(inst)).items.some((r) => r.id === i.student_id)) throw new HttpError(404, "Student not found.");
+  if (!(await rosterStudent(inst, i.student_id))) throw new HttpError(404, "Student not found.");
   const set = await feeSettings(inst);
   const amount = i.amount ?? (/lost id/i.test(i.reason) ? set.fine_lost_id : /lost library/i.test(i.reason) ? set.fine_lost_book : 0);
   if (!amount) throw new HttpError(400, "Enter the amount.");
@@ -145,7 +145,7 @@ export async function refunds(inst: string) {
 }
 export async function addRefund(inst: string, input: unknown, actor?: string) {
   const i = z.object({ student_id: uid, reason: z.string().trim().min(3, "Enter the reason.").max(200), amount: z.number().int().min(1).max(10_000_000) }).strict().parse(input);
-  if (!(await roster(inst)).items.some((r) => r.id === i.student_id)) throw new HttpError(404, "Student not found.");
+  if (!(await rosterStudent(inst, i.student_id))) throw new HttpError(404, "Student not found.");
   return check(await supabaseAdmin.from("fee_refunds").insert({ institution_id: inst, ...i, requested_on: today(), created_by: actor ?? null }).select("id, code").single());
 }
 export async function moveRefund(inst: string, id: string, input: unknown) {

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent } from "./student-mgmt.service";
 import { directory } from "./hr.service";
 
 /** Library circulation: members, issue, return, reservations, fines, settings. Plus inventory items. */
@@ -36,7 +36,7 @@ function allowedFor(kind: string, classLabel: string, set: { lim_low: number; li
 const yearEnd = () => { const d = new Date(Date.now() + 5.5 * 3600000); const y = d.getUTCMonth() >= 3 ? d.getUTCFullYear() + 1 : d.getUTCFullYear(); return `${y}-03-31`; };
 export async function addMember(inst: string, input: unknown) {
   const i = z.object({ kind: z.enum(["Student", "Staff"]), ref_id: uid }).strict().parse(input);
-  const ok = i.kind === "Student" ? (await roster(inst)).items.some((x) => x.id === i.ref_id) : (await directory(inst)).items.some((x) => x.id === i.ref_id); if (!ok) throw new HttpError(404, "Person not found.");
+  const ok = i.kind === "Student" ? !!(await rosterStudent(inst, i.ref_id)) : (await directory(inst)).items.some((x) => x.id === i.ref_id); if (!ok) throw new HttpError(404, "Person not found.");
   const dup = check(await supabaseAdmin.from("lib_members").select("id").eq("institution_id", inst).eq(i.kind === "Student" ? "student_id" : "staff_id", i.ref_id)) as unknown[]; if (dup.length) throw new HttpError(409, "Already a member.");
   return check(await supabaseAdmin.from("lib_members").insert({ institution_id: inst, kind: i.kind, [i.kind === "Student" ? "student_id" : "staff_id"]: i.ref_id, valid_until: yearEnd() }).select("id, code").single());
 }

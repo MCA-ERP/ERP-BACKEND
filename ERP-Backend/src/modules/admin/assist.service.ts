@@ -1,4 +1,6 @@
 import { supabaseAdmin } from "../../../db/client";
+import type { Options } from "express-rate-limit";
+import { SharedStore } from "../../lib/shared-state";
 import { HttpError } from "../../lib/http-error";
 import { answerFromData } from "./assist-actions";
 import { runAgent } from "./assist-agent";
@@ -49,13 +51,10 @@ async function snapshot(): Promise<string> {
 const PORTAL_MAP = `Modules in the Super Admin portal: Dashboard (overview, school/user/subscription statistics, revenue, activity monitor, alerts), School Management (registration, directory, profile, configuration, campuses, admins, status, documents, history), Subscription Management (plans, features, list, renewals, upgrades and downgrades, trials, discounts, billing), Module Management, User Management, Role & Permissions, Payment Management (transactions, invoices, refunds, gateway, tax, revenue), Support Management, Reports & Analytics, Communication, Website / CMS, Integration Management, Security & Audit, System Settings.`;
 
 // A small per-person limit so the assistant cannot be used to run up costs.
-const recent = new Map<string, number[]>();
-export function limit(who: string) {
-  const now = Date.now();
-  const list = (recent.get(who) ?? []).filter((t) => now - t < 60_000);
-  if (list.length >= 12) throw new HttpError(429, "You are asking quickly. Wait a moment and try again.");
-  list.push(now);
-  recent.set(who, list);
+const recent = new SharedStore("assist");
+recent.init({ windowMs: 60_000 } as Options);
+export async function limit(who: string) {
+  if ((await recent.increment(who)).totalHits > 12) throw new HttpError(429, "You are asking quickly. Wait a moment and try again.");
 }
 
 /** Sends one request to the model and returns its text. */
@@ -109,7 +108,7 @@ export const NOTICE_KINDS = ["Maintenance notice", "Release notes", "Policy upda
 /** Drafts an announcement from the platform team to school administrators. The person reviews and sends it themselves. */
 export async function draftNotice(points: string, kind: (typeof NOTICE_KINDS)[number], who: string): Promise<{ draft: string }> {
   if (!assistConfigured()) throw new HttpError(503, NOT_SET);
-  limit(who);
+  await limit(who);
   const system = "You write clear, friendly notices for the My Class Assist platform team to send to school administrators. Reply with the notice only, no preamble. Never invent facts, dates or numbers: use only what you are given.";
   const task = `Write a ${kind.toLowerCase()} from the My Class Assist platform team to school administrators, from these points:\n${points}\n\nInclude a title, a short summary, the details as bullets, what schools need to do (say "No action needed" if the points say so), and the support contact support@myclassassist.in. Keep every fact exactly as given.`;
   const draft = await ask(system, [{ role: "user", content: task }], 900);
@@ -117,7 +116,7 @@ export async function draftNotice(points: string, kind: (typeof NOTICE_KINDS)[nu
 }
 
 export async function chat(messages: ChatMessage[], page: string | undefined, who: string, user: Caller = { permissions: [] }): Promise<{ reply: string; actions: AssistAction[] }> {
-  limit(who);
+  await limit(who);
   // plain lists, counts and exports come straight from the data: exact, instant, and they work without the AI key
   const last = [...messages].reverse().find((m) => m.role === "user");
   if (last) {
@@ -181,7 +180,7 @@ export function tidy(text: string): string {
 export async function transcribe(audio: Buffer, mime: string, who: string): Promise<{ text: string }> {
   if (!process.env.GROQ_API_KEY) throw new HttpError(503, "Voice needs the AI key. Ask the platform team to add GROQ_API_KEY to the server.");
   if (audio.length < 1500) throw new HttpError(400, "I did not hear anything. Tap the microphone and speak again.");
-  limit(who);
+  await limit(who);
   const form = new FormData();
   const ext = /mp4|m4a/.test(mime) ? "m4a" : /ogg/.test(mime) ? "ogg" : /wav/.test(mime) ? "wav" : "webm";
   form.append("file", new Blob([new Uint8Array(audio)], { type: mime || "audio/webm" }), "voice." + ext);

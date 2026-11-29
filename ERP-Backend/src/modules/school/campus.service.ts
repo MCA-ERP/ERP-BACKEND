@@ -1,8 +1,9 @@
+import { privateLink } from "../../lib/private-files";
 import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { roster } from "./student-mgmt.service";
+import { roster, rosterStudent } from "./student-mgmt.service";
 import { staffList } from "./attendance2.service";
 import { allocations, mealPlans, rooms } from "./hostel.service";
 import { payments } from "./fees.service";
@@ -14,6 +15,8 @@ const hm = z.string().regex(/^\d{2}:\d{2}$/, "Use a time like 10:30.");
 const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const nowHm = () => new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" });
 const enrolled = async (inst: string) => (await roster(inst)).items.filter((x) => x.status === "Enrolled" || x.enrol_status === "Enrolled");
+/** The same test for one student, read on its own. */
+const enrolledStudent = async (inst: string, id: string) => { const x = await rosterStudent(inst, id); return x && (x.status === "Enrolled" || x.enrol_status === "Enrolled") ? x : undefined; };
 const upd = async (table: string, inst: string, id: string, row: object, where: Record<string, string> = {}) => {
   let q = supabaseAdmin.from(table).update(row).eq("id", id).eq("institution_id", inst); for (const [k, v] of Object.entries(where)) q = q.eq(k, v);
   const r = check(await q.select("id")) as unknown[]; if (!r.length) throw new HttpError(409, "That can't be done in its current state."); return { ok: true };
@@ -49,7 +52,7 @@ export async function canteen(inst: string) {
   return { students: st.slice(0, 3000).map((x) => ({ id: x.id, name: `${x.name} · ${x.class_label} · ${x.registration_no}` })), items: check(i) as { id: string; name: string; price: number; peanuts: boolean }[], sales: (check(s) as { student_id: string; items: string; amount: number; sold_at: string }[]).map((x) => ({ ...x, student: `${K.get(x.student_id)?.name ?? ""} · ${K.get(x.student_id)?.class_label ?? ""}` })) };
 }
 export async function canteenCard(inst: string, studentId: string) {
-  const st = (await enrolled(inst)).find((x) => x.id === studentId); if (!st) throw new HttpError(404, "Student not found.");
+  const st = await enrolledStudent(inst, studentId); if (!st) throw new HttpError(404, "Student not found.");
   const [w, h, sp] = await Promise.all([supabaseAdmin.from("canteen_wallets").select("balance, daily_limit").eq("student_id", studentId).maybeSingle(), supabaseAdmin.from("student_health").select("allergies").eq("student_id", studentId).maybeSingle(), supabaseAdmin.from("canteen_sales").select("amount").eq("institution_id", inst).eq("student_id", studentId).gte("sold_at", `${today()}T00:00:00+05:30`)]);
   const W = (check(w) as { balance: number; daily_limit: number } | null) ?? { balance: 0, daily_limit: 150 }; const al = (check(h) as { allergies: string } | null)?.allergies ?? "";
   return { name: st.name, class_label: st.class_label, registration_no: st.registration_no, balance: W.balance, daily_limit: W.daily_limit, spent_today: (check(sp) as { amount: number }[]).reduce((n, x) => n + x.amount, 0), blocked: /peanut/i.test(al) ? ["Peanuts"] : [] };
@@ -67,6 +70,11 @@ export async function sell(inst: string, input: unknown) {
   const i = z.object({ student_id: uid, lines: z.array(z.object({ item_id: uid, qty: z.number().int().min(1).max(20) }).strict()).min(1, "Tap an item to add it.").max(20) }).strict().parse(input);
   const [c, it] = await Promise.all([canteenCard(inst, i.student_id), canteen(inst)]); let total = 0; const names: string[] = [];
   for (const l of i.lines) { const x = it.items.find((y) => y.id === l.item_id); if (!x) throw new HttpError(404, "Item not found."); if (x.peanuts && c.blocked.includes("Peanuts")) throw new HttpError(409, `${x.name} contains peanuts and this student has a peanut allergy.`); total += x.price * l.qty; names.push(l.qty > 1 ? `${x.name} × ${l.qty}` : x.name); }
+  // items the parent has blocked in their app (matched by name); the column is added by migration 125
+  const own = await supabaseAdmin.from("canteen_wallets").select("blocked").eq("student_id", i.student_id).eq("institution_id", inst).maybeSingle();
+  const barred = String((own.data as { blocked?: string } | null)?.blocked ?? "").split(",").map((b) => b.trim().toLowerCase()).filter((b) => b.length > 2);
+  const hit = names.find((n) => barred.some((b) => n.toLowerCase().includes(b.replace(/s$/, ""))));
+  if (hit) throw new HttpError(409, `The parent has blocked ${hit.replace(/ × \d+$/, "")} for this student.`);
   if (total <= 0) throw new HttpError(400, "Nothing to charge."); if (total > c.balance) throw new HttpError(409, `The wallet has only ₹${c.balance}.`); if (c.spent_today + total > c.daily_limit) throw new HttpError(409, `That goes over the daily limit of ₹${c.daily_limit}.`);
   check(await supabaseAdmin.from("canteen_wallets").upsert({ student_id: i.student_id, institution_id: inst, balance: c.balance - total, daily_limit: c.daily_limit }).select("student_id"));
   check(await supabaseAdmin.from("canteen_sales").insert({ institution_id: inst, student_id: i.student_id, items: names.join(", "), amount: total }).select("id")); return { amount: total, balance: c.balance - total };
@@ -156,22 +164,27 @@ export async function editContact(inst: string, id: string, input: unknown) {
 // ═════════════ student health ═════════════
 export const VACCINES = ["BCG", "Hepatitis B", "Polio", "MMR", "Typhoid", "Tdap booster"];
 export async function health(inst: string) {
-  const [st, h, v, u] = await Promise.all([enrolled(inst), supabaseAdmin.from("student_health").select("student_id, blood_group, allergies, conditions, contact1_name, contact1_mobile, contact2_name, contact2_mobile").eq("institution_id", inst).limit(10000), supabaseAdmin.from("student_vaccines").select("student_id, vaccine, status").eq("institution_id", inst).limit(60000), supabaseAdmin.from("parent_health_updates").select("id, code, student_id, parent_name, kind, details, attachment, sent_on, status").eq("institution_id", inst).order("sent_on", { ascending: false }).limit(2000)]);
+  const [st, h, v, u] = await Promise.all([enrolled(inst), supabaseAdmin.from("student_health").select("student_id, blood_group, allergies, conditions, contact1_name, contact1_mobile, contact2_name, contact2_mobile").eq("institution_id", inst).limit(10000), supabaseAdmin.from("student_vaccines").select("student_id, vaccine, status").eq("institution_id", inst).limit(60000), supabaseAdmin.from("parent_health_updates").select("*").eq("institution_id", inst).order("sent_on", { ascending: false }).limit(2000)]);
   const H = new Map((check(h) as { student_id: string; blood_group: string; allergies: string; conditions: string; contact1_name: string; contact1_mobile: string; contact2_name: string; contact2_mobile: string }[]).map((x) => [x.student_id, x])); const V = check(v) as { student_id: string; vaccine: string; status: string }[]; const K = new Map(st.map((x) => [x.id, x]));
   return { vaccines: VACCINES, students: st.slice(0, 2000).map((x) => { const r = H.get(x.id); return { id: x.id, name: x.name, class_label: x.class_label, blood_group: r?.blood_group ?? "", allergies: r?.allergies ?? "", conditions: r?.conditions ?? "", contact1_name: r?.contact1_name ?? "", contact1_mobile: r?.contact1_mobile ?? "", contact2_name: r?.contact2_name ?? "", contact2_mobile: r?.contact2_mobile ?? "", vax: Object.fromEntries(VACCINES.map((n) => [n, V.find((y) => y.student_id === x.id && y.vaccine === n)?.status ?? "Not due"])) as Record<string, string> }; }),
-    updates: (check(u) as { id: string; code: string; student_id: string; parent_name: string; kind: string; details: string; attachment: string; sent_on: string; status: string }[]).map((x) => ({ ...x, student: K.get(x.student_id)?.name ?? "", class_label: K.get(x.student_id)?.class_label ?? "" })) };
+    updates: (check(u) as { id: string; code: string; student_id: string; parent_name: string; kind: string; details: string; attachment: string; sent_on: string; status: string; attachment_path?: string | null }[]).map(({ attachment_path, ...x }) => ({ ...x, has_file: !!attachment_path, student: K.get(x.student_id)?.name ?? "", class_label: K.get(x.student_id)?.class_label ?? "" })) };
 }
 export async function saveHealth(inst: string, studentId: string, input: unknown) {
   const i = z.object({ blood_group: z.enum(["", "A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]), allergies: z.string().trim().max(160), conditions: z.string().trim().max(160), contact1_name: z.string().trim().max(80), contact1_mobile: z.string().trim().max(20), contact2_name: z.string().trim().max(80), contact2_mobile: z.string().trim().max(20) }).strict().parse(input);
-  if (!(await enrolled(inst)).some((x) => x.id === studentId)) throw new HttpError(404, "Student not found."); check(await supabaseAdmin.from("student_health").upsert({ student_id: studentId, institution_id: inst, ...i, updated_on: today() }).select("student_id")); return { ok: true };
+  if (!(await enrolledStudent(inst, studentId))) throw new HttpError(404, "Student not found."); check(await supabaseAdmin.from("student_health").upsert({ student_id: studentId, institution_id: inst, ...i, updated_on: today() }).select("student_id")); return { ok: true };
 }
 export async function saveVaccines(inst: string, studentId: string, input: unknown) {
   const i = z.object({ vax: z.record(z.string(), z.enum(["Given", "Due", "Not due"])) }).strict().parse(input); const rows = Object.entries(i.vax).filter(([n]) => VACCINES.includes(n)).map(([vaccine, status]) => ({ student_id: studentId, institution_id: inst, vaccine, status }));
-  if (!(await enrolled(inst)).some((x) => x.id === studentId)) throw new HttpError(404, "Student not found."); if (rows.length) check(await supabaseAdmin.from("student_vaccines").upsert(rows).select("student_id")); return { ok: true };
+  if (!(await enrolledStudent(inst, studentId))) throw new HttpError(404, "Student not found."); if (rows.length) check(await supabaseAdmin.from("student_vaccines").upsert(rows).select("student_id")); return { ok: true };
 }
 export async function remindParent(inst: string, studentId: string) {
   const h = (await health(inst)).students.find((x) => x.id === studentId); if (!h) throw new HttpError(404, "Student not found."); const due = VACCINES.filter((n) => h.vax[n] === "Due"); if (!due.length) throw new HttpError(409, "Nothing is due.");
   return check(await supabaseAdmin.from("comm_messages").insert({ institution_id: inst, channel: "In-App", title: `Vaccination due · ${h.name}`, message: `${h.name} is due for: ${due.join(", ")}. Please share the vaccination card.`, audience: "All parents", class_label: h.class_label, recipients: 1 }).select("ref").single());
+}
+export async function healthDocument(inst: string, id: string) {
+  const r = check(await supabaseAdmin.from("parent_health_updates").select("attachment_path").eq("id", id).eq("institution_id", inst).maybeSingle()) as { attachment_path: string | null } | null;
+  if (!r?.attachment_path) throw new HttpError(404, "No document is stored for this update.");
+  return privateLink("health-docs", r.attachment_path);
 }
 export async function decideHealthUpdate(inst: string, id: string, input: unknown) {
   const { action } = z.object({ action: z.enum(["accept", "return"]) }).strict().parse(input); return upd("parent_health_updates", inst, id, { status: action === "accept" ? "Accepted" : "Returned" }, { status: "Pending" });
@@ -185,7 +198,7 @@ export async function medicalVisits(inst: string) {
 }
 export async function addVisit(inst: string, input: unknown) {
   const i = z.object({ visit_date: date, student_id: uid, complaint: z.enum(COMPLAINTS as [string, ...string[]]), treatment: z.string().trim().min(2, "Say what was done.").max(120), seen_by: z.string().trim().min(2).max(80), in_time: hm.nullable().optional() }).strict().parse(input);
-  if (!(await enrolled(inst)).some((x) => x.id === i.student_id)) throw new HttpError(404, "Student not found."); return check(await supabaseAdmin.from("medical_visits").insert({ institution_id: inst, ...i, in_time: i.in_time ?? nowHm() }).select("id").single());
+  if (!(await enrolledStudent(inst, i.student_id))) throw new HttpError(404, "Student not found."); return check(await supabaseAdmin.from("medical_visits").insert({ institution_id: inst, ...i, in_time: i.in_time ?? nowHm() }).select("id").single());
 }
 export async function setVisit(inst: string, id: string, input: unknown) {
   const { status } = z.object({ status: z.enum(["Back to class", "Sent home", "Hospital"]) }).strict().parse(input); return upd("medical_visits", inst, id, { status }, { status: "In clinic" });
@@ -196,7 +209,7 @@ export async function firstAid(inst: string) {
 }
 export async function addFirstAid(inst: string, input: unknown) {
   const i = z.object({ student_id: uid, what: z.string().trim().min(3, "Say what happened.").max(160), place: z.string().trim().max(60).optional(), severity: z.enum(["Minor", "Moderate", "Serious"]), parent_told: z.string().trim().max(60).optional(), incident_date: date.optional() }).strict().parse(input);
-  if (!(await enrolled(inst)).some((x) => x.id === i.student_id)) throw new HttpError(404, "Student not found."); return check(await supabaseAdmin.from("first_aid").insert({ institution_id: inst, student_id: i.student_id, what: i.what, place: i.place ?? "", severity: i.severity, parent_told: i.parent_told ?? "", incident_date: i.incident_date ?? today() }).select("id, code").single());
+  if (!(await enrolledStudent(inst, i.student_id))) throw new HttpError(404, "Student not found."); return check(await supabaseAdmin.from("first_aid").insert({ institution_id: inst, student_id: i.student_id, what: i.what, place: i.place ?? "", severity: i.severity, parent_told: i.parent_told ?? "", incident_date: i.incident_date ?? today() }).select("id, code").single());
 }
 export async function setFirstAid(inst: string, id: string, input: unknown) {
   const { status } = z.object({ status: z.enum(["Open", "Follow-up", "Closed"]) }).strict().parse(input); return upd("first_aid", inst, id, { status });

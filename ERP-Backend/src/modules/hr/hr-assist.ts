@@ -49,7 +49,7 @@ async function runTool(inst: string, me: string, mods: string[], name: string, i
 export async function hrChat(messages: ChatMessage[], page: string | undefined, guide: string, inst: string, me: string, mods: string[], roleLabel: string): Promise<{ reply: string; actions: AssistAction[] }> {
   const which = provider();
   if (!which) throw new HttpError(503, NOT_SET);
-  limit(me);
+  await limit(me);
   const { data } = await supabaseAdmin.from("institutions").select("name").eq("id", inst).maybeSingle();
   const school = (data as { name: string } | null)?.name ?? "the school";
   const system = [

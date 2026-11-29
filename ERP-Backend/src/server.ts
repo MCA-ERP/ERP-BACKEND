@@ -1,5 +1,6 @@
 import fetch, { Headers, Request as FetchRequest, Response as FetchResponse } from "cross-fetch";
-import { flushTelemetry, telemetry } from "./lib/telemetry";
+import cluster from "node:cluster";
+import { telemetry } from "./lib/telemetry";
 
 if (typeof (globalThis as any).fetch === "undefined") {
   (globalThis as any).fetch = fetch;
@@ -24,11 +25,14 @@ import { admissionsRouter } from "./modules/admissions/admissions.routes";
 import { principalRouter } from "./modules/principal/principal.routes";
 import { hrRouter } from "./modules/hr/hr.routes";
 import { transportRouter } from "./modules/transport/transport.routes";
+import { parentRouter } from "./modules/parent/parent.routes";
 import { applicantRouter, applicantPublicRouter } from "./modules/applicant/applicant.routes";
 import { publicRouter } from "./modules/public/public.routes";
 import { webhookRouter } from "./modules/billing/billing.routes";
 import { partnerRouter } from "./modules/integrations/partner.routes";
 import { startScheduler } from "./modules/messaging/scheduler";
+import { workerCount } from "./lib/instances";
+import { runWorkers, startServer } from "./cluster";
 import { auditLogger } from "./middleware/auditLogger";
 import { HttpError } from "./lib/http-error";
 import { apiLimiter, corsOptions, loginLimiter, publicLimiter, securityHeaders, webhookLimiter, partnerLimiter } from "./middleware/security";
@@ -115,6 +119,7 @@ app.use("/api/v1/admissions", admissionsRouter);
 app.use("/api/v1/principal", principalRouter);
 app.use("/api/v1/hr", hrRouter);
 app.use("/api/v1/transport", transportRouter);
+app.use("/api/v1/parent", parentRouter);
 app.use("/api/v1/applicant", applicantRouter);
 app.use("/api/v1/public/applicant", applicantPublicRouter);
 app.use("/api/v1/public", publicRouter);
@@ -142,7 +147,9 @@ app.use((req: Request, res: Response) => {
 app.use((err: Error, _req: Request, res: Response, _next: express.NextFunction) => {
   if (err instanceof HttpError) {
     if (err.status >= 500) res.locals.errorMessage = err.message;
-    res.status(err.status).json({ error: err.message });
+    const hide = err.status === 500 && process.env.NODE_ENV === "production";
+    if (hide) console.error("Request failed:", err.message);
+    res.status(err.status).json({ error: hide ? "Internal Server Error" : err.message });
     return;
   }
   res.locals.errorMessage = err.message;
@@ -153,24 +160,19 @@ app.use((err: Error, _req: Request, res: Response, _next: express.NextFunction) 
   });
 });
 
-// Start Server
-app.listen(PORT, async () => {
-  console.log(`====================================================`);
-  console.log(`🚀 Education ERP Backend API running on port ${PORT}`);
-  console.log(`🌐 API Base URL: http://localhost:${PORT}/api/v1`);
-  console.log(`🩺 Health check: http://localhost:${PORT}/health`);
-  console.log(`====================================================`);
+// Start Server: one process, or WEB_CONCURRENCY worker processes sharing the port (see cluster.ts)
+if (cluster.isPrimary && workerCount() > 1) runWorkers(workerCount());
+else
+  startServer(app, PORT, async (background) => {
+    console.log(`====================================================`);
+    console.log(`🚀 Education ERP Backend API running on port ${PORT}`);
+    console.log(`🌐 API Base URL: http://localhost:${PORT}/api/v1`);
+    console.log(`🩺 Health check: http://localhost:${PORT}/health`);
+    console.log(`====================================================`);
 
-  startScheduler();
-  const dbHealth = await testDbConnection();
-  console.log(`🗄️ Database status: ${dbHealth.ok ? "Connected ✅" : "Notice ⚠️ (" + dbHealth.message + ")"}`);
-});
-
-// write what has been counted before the process stops
-for (const sig of ["SIGINT", "SIGTERM"] as const) {
-  process.once(sig, () => {
-    void flushTelemetry().finally(() => process.exit(0));
+    if (background) startScheduler();
+    const dbHealth = await testDbConnection();
+    console.log(`🗄️ Database status: ${dbHealth.ok ? "Connected ✅" : "Notice ⚠️ (" + dbHealth.message + ")"}`);
   });
-}
 
 export default app;
