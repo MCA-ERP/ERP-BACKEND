@@ -8,6 +8,7 @@ import { addRequest } from "../school/parent-extra.service";
 import { one } from "../teacher/teacher.service";
 import { childOf, family, forFamily, today, type Child, type Family } from "./parent-core";
 import { teachersOf } from "./parent-school.service";
+import { CATEGORIES, dueAt, need133, ready133 } from "../hostel/hostel-rules";
 
 /**
  * The Parent portal's canteen wallet, requests to school offices, chat, surveys, event replies and notification choices.
@@ -98,8 +99,9 @@ const iso = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose the date.");
 const note = txt(200).optional();
 const FORMS = {
   transport: { type: "Transport change", body: z.object({ need: z.enum(["School transport", "Different stop", "Stop using the bus"]), stop: txt(100).optional(), from: iso, note }).strict() },
-  hostel: { type: "Hostel application", body: z.object({ boarding: z.enum(["Weekly boarding", "Full boarding", "Day boarding"]), from: txt(40).min(1), room: z.enum(["Twin room", "Four-bed room", "Dormitory"]), food: z.enum(["Vegetarian", "Non-vegetarian", "Jain"]), note }).strict() },
+  hostel: { type: "Hostel application", body: z.object({ boarding: z.enum(["Weekly boarding", "Full boarding", "Day boarding"]), from: txt(40).min(1), room: z.enum(["Twin room", "Four-bed room", "Dormitory"]), food: z.enum(["Vegetarian", "Non-vegetarian", "Jain"]), town: txt(60).optional(), note }).strict() },
   counselling: { type: "Counselling", body: z.object({ about: z.enum(["Studies and exam stress", "Friendships and behaviour", "Career guidance", "Something at home", "Other"]), who: z.enum(["Parent and child", "Parent only", "Child only"]), day: iso, time: z.enum(["Morning", "Afternoon"]), note }).strict() },
+  hostel_leave: { type: "Hostel leave", body: z.object({ outing: z.enum(["Home leave", "Outing"]), from: iso, out: z.string().regex(/^\d{2}:\d{2}$/, "Choose the time."), back_on: iso, back: z.string().regex(/^\d{2}:\d{2}$/, "Choose the time."), collector: txt(80).min(2, "Who will take your child?"), consent: z.literal(true, { message: "Tick the consent box." }), note }).strict() },
   medication: { type: "Medication consent", body: z.object({ medicine: txt(80).min(2, "Enter the medicine."), dose: txt(60).min(2, "Enter the dose and time."), from: iso, to: iso, consent: z.literal(true, { message: "Tick the consent box." }), note }).strict() },
   pickup: { type: "Early pickup", body: z.object({ date: iso, time: z.string().regex(/^\d{2}:\d{2}$/, "Choose the time."), collector: txt(80).min(2, "Who will collect?"), phone: z.string().trim().regex(/^\+?[\d\s-]{10,15}$/, "Enter a 10-digit mobile."), note }).strict() },
 } as const;
@@ -107,9 +109,10 @@ export type FormKey = keyof typeof FORMS;
 const line = (kind: FormKey, v: Record<string, unknown>) => {
   const parts: Record<FormKey, unknown[]> = {
     transport: [v.need, v.stop && `stop: ${v.stop}`, `from ${v.from}`],
-    hostel: [v.boarding, `from ${v.from}`, v.room, v.food],
+    hostel: [v.boarding, `from ${v.from}`, v.room, v.food, v.town && `home: ${String(v.town).replace(/·/g, "-")}`],
     counselling: [v.about, v.who, `${v.day}, ${v.time}`],
     medication: [v.medicine, v.dose, `${v.from} to ${v.to}`, "consent given"],
+    hostel_leave: [v.outing, `${v.from} ${v.out} to ${v.back_on} ${v.back}`, v.collector, "consent given"],
     pickup: [`${v.date} at ${v.time}`, `${v.collector} (${v.phone})`],
   };
   return [...parts[kind], v.note].filter(Boolean).join(" · ").slice(0, 400);
@@ -120,7 +123,14 @@ export async function officeRequest(inst: string, me: string, input: unknown) {
   const v = FORMS[kind].body.parse(rest) as Record<string, unknown>;
   if (kind === "medication" && String(v.to) < String(v.from)) throw new HttpError(400, "The end date is before the start.");
   if (kind === "pickup" && String(v.date) < today()) throw new HttpError(400, "Choose today or a later date.");
+  if (kind === "hostel_leave") {
+    if (String(v.from) < today()) throw new HttpError(400, "Choose today or a later date.");
+    if (`${v.back_on} ${v.back}` <= `${v.from} ${v.out}`) throw new HttpError(400, "The return must be after leaving.");
+    // " · " separates the parts the hostel reads back
+    v.collector = String(v.collector).replace(/·/g, "-");
+  }
   const { fam, child } = await childOf(inst, me, student_id);
+  if (kind === "hostel_leave" && !(await residentBed(inst, child.id))) throw new HttpError(409, "Only a hostel resident can ask for an outing or home leave.");
   const open = (check(await supabaseAdmin.from("parent_requests").select("id").eq("institution_id", inst).eq("kind", "app").eq("req_type", FORMS[kind].type).eq("student_id", child.id).eq("status", "Sent").limit(3)) ?? []) as unknown[];
   if (open.length >= 3) throw new HttpError(409, "Your earlier requests of this kind are still waiting with the school.");
   return addRequest(inst, { kind: "app", guardian_id: fam.guardian.id, student_id: child.id, req_type: FORMS[kind].type, details: line(kind, v) }, me);
@@ -130,6 +140,62 @@ export async function myOfficeRequests(inst: string, me: string) {
   const rows = (check(await supabaseAdmin.from("parent_requests").select("id, code, req_type, details, student_id, raised_on, status").eq("institution_id", inst).in("guardian_id", fam.guardianIds).in("kind", ["app", "other"]).order("raised_on", { ascending: false }).limit(200)) ?? []) as { id: string; code: string; req_type: string | null; details: string; student_id: string | null; raised_on: string; status: string }[];
   return { items: rows.map((r) => ({ id: r.id, code: r.code, type: r.req_type ?? "Request", details: r.details, child: fam.children.find((c) => c.id === r.student_id)?.first_name ?? "", date: r.raised_on, status: r.status })) };
 }
+// ═════════════ hostel: the child's bed, outings and complaints ═════════════
+async function residentBed(inst: string, studentId: string) {
+  return check(await supabaseAdmin.from("hostel_allocations").select("bed_id, from_date, status").eq("institution_id", inst).eq("student_id", studentId).neq("status", "Vacated").maybeSingle()) as { bed_id: string; from_date: string; status: string } | null;
+}
+/** One child's hostel: the bed, the outings and home leave, and the complaints raised about their stay. */
+export async function hostel(inst: string, me: string, studentId: unknown) {
+  const { child } = await childOf(inst, me, studentId);
+  const al = await residentBed(inst, child.id);
+  if (!al) return { resident: false, bed: "", hostel: "", warden: "", since: null, status: "", categories: [...CATEGORIES], outings: [], complaints: [], changes: [], ratings: [] };
+  const bed = check(await supabaseAdmin.from("hostel_beds").select("seq, room:room_id(code, hostel:hostel_id(name, warden))").eq("id", al.bed_id).eq("institution_id", inst).maybeSingle()) as unknown as { seq: number; room: { code: string; hostel: { name: string; warden: string } | null } | null } | null;
+  const ready = await ready133();
+  const [outs, comps, changes, ratings] = await Promise.all([
+    supabaseAdmin.from("hostel_attendance").select(ready ? "id, att_date, kind, out_time, in_time, status, back_on, back_by" : "id, att_date, kind, out_time, in_time, status").eq("institution_id", inst).eq("student_id", child.id).neq("kind", "Night roll call").order("att_date", { ascending: false }).limit(20),
+    supabaseAdmin.from("hostel_complaints").select(ready ? "id, code, issue, status, raised_on, category, resolution" : "id, code, issue, status, raised_on").eq("institution_id", inst).eq("student_id", child.id).order("raised_on", { ascending: false }).limit(20),
+    ready ? supabaseAdmin.from("hostel_room_changes").select("id, code, reason, asked_on, status, reply").eq("institution_id", inst).eq("student_id", child.id).order("asked_on", { ascending: false }).limit(10) : Promise.resolve({ data: [], error: null }),
+    ready ? supabaseAdmin.from("mess_feedback").select("id, meal, rating, comment, meal_date").eq("institution_id", inst).eq("student_id", child.id).order("meal_date", { ascending: false }).limit(10) : Promise.resolve({ data: [], error: null }),
+  ]);
+  return {
+    changes: (check(changes) ?? []) as { id: string; code: string; reason: string; asked_on: string; status: string; reply: string }[],
+    ratings: (check(ratings) ?? []) as { id: string; meal: string; rating: number; comment: string; meal_date: string }[],
+    resident: true, bed: bed?.room ? `${bed.room.code}-${"ABCDEFGHIJKL"[bed.seq - 1] ?? bed.seq}` : "", hostel: bed?.room?.hostel?.name ?? "", warden: bed?.room?.hostel?.warden ?? "", since: al.from_date, status: al.status, categories: [...CATEGORIES],
+    outings: (check(outs) ?? []) as unknown as { id: string; att_date: string; kind: string; out_time: string | null; in_time: string | null; status: string; back_on?: string | null; back_by?: string }[],
+    complaints: (check(comps) ?? []) as unknown as { id: string; code: string; issue: string; status: string; raised_on: string; category?: string; resolution?: string }[],
+  };
+}
+export async function hostelComplaint(inst: string, me: string, input: unknown) {
+  const i = z.object({ student_id: uid, category: z.enum(CATEGORIES), issue: txt(160).min(3, "Describe the problem.") }).strict().parse(input);
+  const { fam, child } = await childOf(inst, me, i.student_id);
+  await need133();
+  const al = await residentBed(inst, child.id);
+  if (!al) throw new HttpError(409, "Only a hostel resident's parent can raise a hostel complaint.");
+  const bed = check(await supabaseAdmin.from("hostel_beds").select("room:room_id(code)").eq("id", al.bed_id).eq("institution_id", inst).maybeSingle()) as unknown as { room: { code: string } | null } | null;
+  const open = (check(await supabaseAdmin.from("hostel_complaints").select("id").eq("institution_id", inst).eq("student_id", child.id).neq("status", "Resolved").limit(10)) ?? []) as unknown[];
+  if (open.length >= 5) throw new HttpError(429, "Your earlier complaints are still open with the hostel.");
+  const raised = new Date().toISOString();
+  return check(await supabaseAdmin.from("hostel_complaints").insert({ institution_id: inst, student_id: child.id, room_code: bed?.room?.code ?? "", issue: i.issue, category: i.category, guardian_id: fam.guardian.id, raised_on: today(), raised_at: raised, due_at: dueAt(raised, false) }).select("id, code").single());
+}
+export async function hostelRoomChange(inst: string, me: string, input: unknown) {
+  const i = z.object({ student_id: uid, reason: txt(200).min(5, "Say why a change is needed.") }).strict().parse(input);
+  const { fam, child } = await childOf(inst, me, i.student_id);
+  await need133();
+  if (!(await residentBed(inst, child.id))) throw new HttpError(409, "Only a hostel resident can ask for a room change.");
+  const made = await supabaseAdmin.from("hostel_room_changes").insert({ institution_id: inst, student_id: child.id, reason: i.reason, guardian_id: fam.guardian.id, asked_on: today() }).select("id, code").single();
+  if (made.error?.code === "23505") throw new HttpError(409, "A room change request is already waiting with the hostel.");
+  return check(made);
+}
+/** One rating a meal a day; rating it again replaces it. */
+export async function messRating(inst: string, me: string, input: unknown) {
+  const i = z.object({ student_id: uid, meal: z.enum(["Breakfast", "Lunch", "Snacks", "Dinner"]), rating: z.number().int().min(1, "Choose 1 to 5.").max(5), comment: txt(200).default("") }).strict().parse(input);
+  const { child } = await childOf(inst, me, i.student_id);
+  await need133();
+  if (!(await residentBed(inst, child.id))) throw new HttpError(409, "Only a hostel resident's meals can be rated.");
+  check(await supabaseAdmin.from("mess_feedback").upsert({ institution_id: inst, student_id: child.id, meal: i.meal, rating: i.rating, comment: i.comment, meal_date: today() }, { onConflict: "student_id,meal,meal_date" }).select("id"));
+  return { ok: true };
+}
+
 export async function transportStops(inst: string) {
   const rows = (check(await supabaseAdmin.from("tr_stops").select("name").eq("institution_id", inst).eq("status", "Active").order("name").limit(500)) ?? []) as { name: string }[];
   return { stops: [...new Set(rows.map((r) => r.name))] };

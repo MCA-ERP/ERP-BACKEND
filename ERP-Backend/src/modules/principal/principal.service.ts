@@ -3,6 +3,7 @@ import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { alertTitle, openAlerts, soft } from "../school/gate-shared";
 import { seriousIncidents } from "../health/health-incidents";
+import { pressingComplaints } from "../hostel/hostel-link";
 import { gatePassAction } from "../school/campus.service";
 import { decideWatch } from "../gate/gate-visitors.service";
 import { HttpError } from "../../lib/http-error";
@@ -431,6 +432,8 @@ export async function notifications(inst: string, profile: string, mods: string[
   if (c.items.length) items.push({ key: "concerns", tone: "warn", title: `${c.items.length} parent concern${c.items.length === 1 ? "" : "s"} open`, href: "/principal/communication/parent-concerns", count: c.items.length });
   // serious health incidents that are still open reach the Principal
   if (mods.includes("health_welfare")) for (const x of await seriousIncidents(inst)) items.unshift({ key: `incident:${x.id}`, tone: "warn", title: `Serious incident ${x.code} · ${x.student} · ${x.what}`, href: "/principal/dashboard/principal-dashboard?tab=notifications", count: 1 });
+  // hostel complaints that are urgent or past their date
+  if (mods.includes("hostel")) for (const x of (await pressingComplaints(inst)).slice(0, 10)) items.unshift({ key: `hostel:${x.id}`, tone: "warn", title: `${x.overdue ? "Overdue" : "Urgent"} hostel complaint ${x.code} · ${x.issue}`, href: "/principal/dashboard/principal-dashboard?tab=notifications", count: 1 });
   // alerts raised at the gate that have not had their all clear
   for (const a of await openAlerts(inst)) items.unshift({ key: `alert:${a.id}`, tone: "warn", title: `${alertTitle(a)} · ${a.message}`, href: "/principal/dashboard/principal-dashboard?tab=notifications", count: 1 });
   // a notice is unread until it is opened; when the number changes it is a new notice

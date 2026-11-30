@@ -2,7 +2,7 @@
 
 /** Logins HR and the Vice Principal may create. Admin, Principal, Vice Principal, HR, Accountant and school-defined
  *  roles are left to the School Admin or Principal, so nobody can make themselves an approver's or a senior login. */
-export const HR_MAY_CREATE = ["Faculty", "ClassTeacher", "Librarian", "Receptionist", "SchoolNurse", "Counsellor", "TransportManager", "MessManager", "StoreIncharge", "ExamCoordinator", "Registrar", "AdmissionsHead", "FrontOfficeSecurity"];
+export const HR_MAY_CREATE = ["Faculty", "ClassTeacher", "Librarian", "Receptionist", "SchoolNurse", "Counsellor", "TransportManager", "MessManager", "StoreIncharge", "ExamCoordinator", "Registrar", "AdmissionsHead", "FrontOfficeSecurity", "HostelWarden"];
 
 /** Accounts that are never created through staff registration. */
 const NOT_STAFF = ["SuperAdmin", "Student", "Parent", "Applicant"];

@@ -22,7 +22,7 @@ export async function classWise(inst: string) {
   return { as_on: now, year_start: await yearStart(inst), students: ov.agg.students, items, total: items.reduce((a, r) => ({ demand: a.demand + r.demand, collected: a.collected + r.collected, outstanding: a.outstanding + r.outstanding }), { demand: 0, collected: 0, outstanding: 0 }) };
 }
 
-const LABEL: Record<string, string> = { fees: "Tuition and school fees", transport: "Transport", hostel: "Hostel", late: "Late fees" };
+const LABEL: Record<string, string> = { fees: "Tuition and school fees", transport: "Transport", hostel: "Hostel", mess: "Hostel mess", late: "Late fees" };
 export async function categoryWise(inst: string) {
   const ys = await yearStart(inst);
   const rows: { line_key: string; amount: number }[] = [];

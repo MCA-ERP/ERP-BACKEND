@@ -22,7 +22,7 @@ export const SUBJECT = {
 export interface Sender { profile: string | null; mods: string[] }
 type Person = { phone: string | null };
 
-export async function tellFamily(inst: string, studentId: string, subject: string, body: string, from: Sender, options: { text?: boolean } = {}): Promise<{ app: number; texted: number }> {
+export async function tellFamily(inst: string, studentId: string, subject: string, body: string, from: Sender, options: { text?: boolean; /** the message template, for a portal other than health */ key?: string } = {}): Promise<{ app: number; texted: number }> {
   const student = check(await supabaseAdmin.from("students").select("id").eq("id", studentId).eq("institution_id", inst).maybeSingle());
   if (!student) return { app: 0, texted: 0 };
   const links = (check(await supabaseAdmin.from("student_guardians").select("guardian_id, guardians:guardian_id!inner(institution_id, phone)").eq("student_id", studentId).eq("guardians.institution_id", inst).limit(20)) ?? []) as unknown as { guardian_id: string; guardians: Person | Person[] }[];
@@ -30,7 +30,8 @@ export async function tellFamily(inst: string, studentId: string, subject: strin
   let texted = 0; const channelOf = new Map<string, string>();
   if (options.text) {
     try {
-      const channels = (await schoolTextChannels("health_alert")).filter((c) => from.mods.includes(c === "sms" ? "sms_whatsapp" : "whatsapp"));
+      const key = options.key ?? "health_alert";
+      const channels = (await schoolTextChannels(key)).filter((c) => from.mods.includes(c === "sms" ? "sms_whatsapp" : "whatsapp"));
       if (channels.length) {
         const refused = channels.includes("whatsapp") ? await whatsappRefusals(inst) : new Set<string>();
         for (const l of links) {
@@ -39,7 +40,7 @@ export async function tellFamily(inst: string, studentId: string, subject: strin
           const used: string[] = [];
           for (const channel of channels) {
             if (channel === "whatsapp" && refused.has(l.guardian_id)) continue;
-            const n = await sendSchoolText({ key: "health_alert", institutionId: inst, channels: [channel], phones: [phone], variables: { message: body }, relatedId: studentId, createdBy: from.profile ?? "" });
+            const n = await sendSchoolText({ key, institutionId: inst, channels: [channel], phones: [phone], variables: { message: body }, relatedId: studentId, createdBy: from.profile ?? "" });
             if (n) { texted += n; used.push(channel === "sms" ? "SMS" : "WhatsApp"); }
           }
           if (used.length) channelOf.set(l.guardian_id, ["App", ...used].join(" + "));
@@ -47,7 +48,7 @@ export async function tellFamily(inst: string, studentId: string, subject: strin
       }
     } catch (err) {
       // a text that cannot go out never stops the app message or the record being saved
-      console.error("Health text failed:", err instanceof Error ? err.message : err);
+      console.error("Parent text failed:", err instanceof Error ? err.message : err);
     }
   }
   check(await supabaseAdmin.from("parent_messages").insert(links.map((l) => ({ institution_id: inst, kind: "notification", guardian_id: l.guardian_id, student_id: studentId, subject, body: body.slice(0, 2000), channel: channelOf.get(l.guardian_id) ?? "App", created_by: from.profile }))).select("id"));

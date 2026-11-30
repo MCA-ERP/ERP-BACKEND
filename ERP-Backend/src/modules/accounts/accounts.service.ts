@@ -133,7 +133,7 @@ export async function leadership(inst: string) {
   // revenue against budget: the school's yearly budget by fee type, scaled by how many instalments have fallen due
   const due = dueIso(set.due_dates, ys);
   const pace = due.length ? due.filter((d) => d <= now).length / due.length : 0;
-  const LABEL: Record<string, string> = { fees: "Tuition and school fees", transport: "Transport", hostel: "Hostel", late: "Late fees" };
+  const LABEL: Record<string, string> = { fees: "Tuition and school fees", transport: "Transport", hostel: "Hostel", mess: "Hostel", late: "Late fees" };
   const actual = new Map<string, number>();
   for (const l of (check(lines) ?? []) as unknown as { line_key: string; amount: number }[]) actual.set(LABEL[l.line_key.split(":")[1]] ?? "Other", (actual.get(LABEL[l.line_key.split(":")[1]] ?? "Other") ?? 0) + l.amount);
   const budgetRows = (check(budgetQ) ?? []) as { fee_type: string; annual: number }[];

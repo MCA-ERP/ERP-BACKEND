@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import { z } from "zod";
+import { passMoved } from "../hostel/hostel-link";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
@@ -42,11 +43,11 @@ export async function passes(inst: string, kinds: Pass["for_kind"][]): Promise<P
 }
 /** Today's passes, plus any from before that are still open. A returnable item or a staff member still out stays listed. */
 export const stillShown = (p: { pass_date: string; status: string; for_kind: string; returnable: boolean }, today: string) =>
-  p.pass_date === today || (OPEN.includes(p.status) && !(p.status === "Left" && (p.for_kind === "Student" || (p.for_kind === "Material" && !p.returnable))));
+  p.pass_date === today || (OPEN.includes(p.status) && !(p.status === "Left" && (p.for_kind !== "Staff" && !p.returnable)));
 
 export const nextCode = (prefix: string, codes: string[], floor: number) => prefix + String(Math.max(floor, ...codes.filter((c) => c.startsWith(prefix)).map((c) => Number(c.slice(prefix.length)) || 0)) + 1).padStart(4, "0");
 const PREFIX = { Student: ["GP-S-", 230], Staff: ["GP-T-", 118], Material: ["GP-M-", 0] } as const;
-async function insertPass(inst: string, kind: Pass["for_kind"], row: Record<string, unknown>) {
+export async function insertPass(inst: string, kind: Pass["for_kind"], row: Record<string, unknown>) {
   const [prefix, floor] = PREFIX[kind];
   for (let tries = 0; tries < 4; tries++) {
     const have = check(await supabaseAdmin.from("gate_passes").select("code").eq("institution_id", inst).eq("for_kind", kind).like("code", `${prefix}%`).order("code", { ascending: false }).limit(5000)) as { code: string }[];
@@ -297,19 +298,22 @@ export async function requestMaterialPass(inst: string, me: string, input: unkno
 export function gateMove(p: { status: string; for_kind: string; returnable: boolean }, action: "left" | "returned" | "cancel"): { from: string[]; to: string } {
   if (action === "left") return { from: ["Expected"], to: "Left" };
   if (action === "cancel") return { from: ["Pending approval", "Expected"], to: "Cancelled" };
-  if (p.for_kind === "Student" || (p.for_kind === "Material" && !p.returnable)) throw new HttpError(409, "This pass does not come back.");
+  if (p.for_kind !== "Staff" && !p.returnable) throw new HttpError(409, "This pass does not come back.");
   return { from: ["Left"], to: "Returned" };
 }
 export async function passAction(inst: string, me: string, id: string, input: unknown) {
   const { action } = z.object({ action: z.enum(["left", "returned", "cancel"]) }).strict().parse(input);
-  const p = check(await supabaseAdmin.from("gate_passes").select("code, for_kind, person_ref, name, picked_up_by, status, returnable").eq("id", uid.parse(id)).eq("institution_id", inst).maybeSingle()) as { code: string; for_kind: string; person_ref: string | null; name: string; picked_up_by: string; status: string; returnable: boolean } | null;
+  const p = check(await supabaseAdmin.from("gate_passes").select("code, for_kind, person_ref, name, picked_up_by, status, returnable, pass_date").eq("id", uid.parse(id)).eq("institution_id", inst).maybeSingle()) as { code: string; for_kind: string; person_ref: string | null; name: string; picked_up_by: string; status: string; returnable: boolean; pass_date: string } | null;
   if (!p) throw new HttpError(404, "Gate pass not found.");
   const move = gateMove(p, action); const at = gateNow();
+  // an outing or home leave approved ahead of time opens on its own day
+  if (action === "left" && p.pass_date > gateToday()) throw new HttpError(409, "This pass is for a later day.");
   const patch = { status: move.to, ...(action === "left" ? { out_at: at } : {}), ...(action === "returned" ? { returned_at: at, returned_on: gateToday() } : {}) };
   const r = check(await supabaseAdmin.from("gate_passes").update(patch).eq("id", id).eq("institution_id", inst).in("status", move.from).select("id")) as unknown[];
   if (!r.length) throw new HttpError(409, p.status === "Pending approval" ? "This pass is still waiting for approval." : "That can't be done in its current state.");
   const note = p.for_kind === "Student" && p.person_ref ? passNotice(action as PassMove, p, at) : null;
   if (note) await tellParents(inst, p.person_ref!, note[0], note[1], me);
+  if (p.for_kind === "Student") await passMoved(inst, id, action, at, me);
   return { ok: true };
 }
 
@@ -363,5 +367,6 @@ export async function teacherDecide(inst: string, me: string, id: string, input:
   if (!r.length) throw new HttpError(409, "That was already decided.");
   const note = passNotice(action, p, gateNow());
   if (note) await tellParents(inst, p.person_ref, note[0], note[1], me);
+  await passMoved(inst, id, action, gateNow(), me);
   return { ok: true };
 }

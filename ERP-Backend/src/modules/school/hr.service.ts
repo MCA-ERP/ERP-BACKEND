@@ -9,7 +9,7 @@ const one = <T>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? 
 const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const SKIP = ["Parent", "Student", "Applicant", "SuperAdmin", "PlatformManager", "SupportAgent", "ContentEditor"];
 const TEACHING = ["Faculty", "ClassTeacher"];
-const DEPT: Record<string, string> = { Principal: "Administration", VicePrincipal: "Administration", InstitutionAdmin: "Administration", Registrar: "Administration", AdmissionsHead: "Administration", Receptionist: "Administration", FrontOfficeSecurity: "Administration", HR: "Administration", Accountant: "Accounts", Finance: "Accounts", TransportManager: "Transport", Librarian: "Library", SchoolNurse: "Health", Counsellor: "Counselling", MessManager: "Mess", StoreIncharge: "Stores", ExamCoordinator: "Examinations" };
+const DEPT: Record<string, string> = { Principal: "Administration", VicePrincipal: "Administration", InstitutionAdmin: "Administration", Registrar: "Administration", AdmissionsHead: "Administration", Receptionist: "Administration", FrontOfficeSecurity: "Administration", HR: "Administration", Accountant: "Accounts", Finance: "Accounts", TransportManager: "Transport", Librarian: "Library", SchoolNurse: "Health", Counsellor: "Counselling", MessManager: "Mess", HostelWarden: "Hostel", StoreIncharge: "Stores", ExamCoordinator: "Examinations" };
 
 interface P { id: string; first_name: string; last_name: string; email: string; phone: string | null; status: string; designation: string | null; created_at: string; roles: { name: string; display_name: string } | { name: string; display_name: string }[] | null }
 async function profiles(inst: string) {

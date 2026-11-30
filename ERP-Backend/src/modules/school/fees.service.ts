@@ -2,6 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
+import { ensureMessBills } from "../hostel/mess-billing";
 import { roster, rosterStudent } from "./student-mgmt.service";
 
 /** School fees: setup, structure, student plans, concessions, dues and collection. */
@@ -114,6 +115,33 @@ export function buildLines(m: { fees: number; transport: number; hostel: number 
     terms.push({ term: t + 1, date: due[t], amount, paid: got, due: owe, status: amount > 0 && owe === 0 ? "Paid" : owe > 0 && due[t] < now ? "Overdue" : got > 0 ? "Part paid" : "Scheduled", lines: inTerm });
   }
   return { lines, terms };
+}
+
+export type MessBill = { month: string; plan_name: string; amount: number };
+/** The line a month's mess charge is paid against, e.g. M2026-11:mess. */
+export const messKey = (month: string) => `M${month}:mess`;
+/** The student's mess charges (the hostel module raises them; none before migration 133). */
+export async function messBills(inst: string, studentId: string): Promise<MessBill[]> {
+  await ensureMessBills(inst, studentId);
+  const r = await supabaseAdmin.from("hostel_mess_bills").select("month, plan_name, amount").eq("institution_id", inst).eq("student_id", studentId).order("month").limit(60);
+  if (r.error && (["42P01", "PGRST205"].includes(r.error.code ?? "") || /does not exist|schema cache/i.test(r.error.message))) return [];
+  return (check(r) ?? []) as MessBill[];
+}
+/**
+ * Adds mess charges to the term each month falls in. The charge is due as soon as it is raised, never draws a late fee,
+ * and the term's amount and status take it into account.
+ */
+export function addMess(b: ReturnType<typeof buildLines>, bills: MessBill[], due: string[], paid: Map<string, number>, now = today()) {
+  for (const m of bills) {
+    const start = `${m.month}-01`; const t = b.terms[Math.max(0, due.filter((d) => d <= start).length - 1)];
+    if (!t) continue;
+    const key = messKey(m.month); const p = paid.get(key) ?? 0; const owe = Math.max(0, m.amount - p);
+    const label = `Hostel mess, ${MONTHS[Number(m.month.slice(5)) - 1]} ${m.month.slice(0, 4)}`;
+    t.amount += m.amount; t.paid += Math.min(p, m.amount); t.due += owe; t.lines.push({ label, amount: m.amount, due: owe });
+    if (owe > 0) b.lines.push({ key, label, amount: m.amount, paid: p, due: owe, term: t.term });
+    t.status = t.amount > 0 && t.due === 0 ? "Paid" : t.due > 0 && t.date < now ? "Overdue" : t.paid > 0 ? "Part paid" : "Scheduled";
+  }
+  return b;
 }
 
 export async function gradeList(inst: string) { return check(await supabaseAdmin.from("grades").select("id, name, sort_order").eq("institution_id", inst).order("sort_order")) as { id: string; name: string; sort_order: number }[]; }
@@ -276,16 +304,17 @@ async function paidByKey(studentId: string) {
 }
 export async function dues(inst: string, studentId: string) {
   const { kid, plan } = await planOf(inst, studentId);
-  const [m, set, start, paid, hist] = await Promise.all([money(inst, kid, plan), feeSettings(inst), yearStart(inst), paidByKey(studentId), supabaseAdmin.from("fee_payments").select("id, receipt_no, total, paid_on, mode, collected_at, status").eq("student_id", studentId).order("paid_on", { ascending: false }).order("created_at", { ascending: false }).limit(10)]);
+  const [m, set, start, paid, hist, mess] = await Promise.all([money(inst, kid, plan), feeSettings(inst), yearStart(inst), paidByKey(studentId), supabaseAdmin.from("fee_payments").select("id, receipt_no, total, paid_on, mode, collected_at, status").eq("student_id", studentId).order("paid_on", { ascending: false }).order("created_at", { ascending: false }).limit(10), messBills(inst, studentId)]);
   const due = dueIso(set.due_dates, start);
-  const b = buildLines(m, set, due, paid, plan.concession_pct > 0 || plan.concession_amount > 0);
+  const b = addMess(buildLines(m, set, due, paid, plan.concession_pct > 0 || plan.concession_amount > 0), mess, due, paid);
   const overdue = b.terms.filter((t) => t.status === "Overdue");
   return { student: { id: kid.id, name: kid.name, class_label: kid.class_label, registration_no: kid.registration_no }, has_plan: !!plan.group_id, lines: b.lines, outstanding: b.lines.reduce((s, l) => s + l.due, 0), overdue: overdue.length > 0, days_overdue: overdue.length ? daysBetween(overdue[0].date, today()) : 0, history: check(hist) as { id: string; receipt_no: string; total: number; paid_on: string; mode: string; collected_at: string; status: string }[] };
 }
 export async function schedule(inst: string, studentId: string) {
   const { kid, plan } = await planOf(inst, studentId);
-  const [m, set, start, paid] = await Promise.all([money(inst, kid, plan), feeSettings(inst), yearStart(inst), paidByKey(studentId)]);
-  const b = buildLines(m, set, dueIso(set.due_dates, start), paid, plan.concession_pct > 0 || plan.concession_amount > 0);
+  const [m, set, start, paid, mess] = await Promise.all([money(inst, kid, plan), feeSettings(inst), yearStart(inst), paidByKey(studentId), messBills(inst, studentId)]);
+  const due = dueIso(set.due_dates, start);
+  const b = addMess(buildLines(m, set, due, paid, plan.concession_pct > 0 || plan.concession_amount > 0), mess, due, paid);
   return { student: { id: kid.id, name: kid.name, class_label: kid.class_label, registration_no: kid.registration_no }, has_plan: !!plan.group_id, terms: b.terms.map((t) => ({ ...t, name: TERM_NAMES[t.term - 1] ?? `Term ${t.term}` })), overdue: b.terms.some((t) => t.status === "Overdue") };
 }
 export async function collect(inst: string, input: unknown, actor?: string) {

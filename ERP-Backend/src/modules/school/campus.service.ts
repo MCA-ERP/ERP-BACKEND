@@ -8,6 +8,8 @@ import { staffList } from "./attendance2.service";
 import { allocations, mealPlans, rooms } from "./hostel.service";
 import { payments } from "./fees.service";
 import { passNotice, tellParents } from "./gate-shared";
+import { passMoved } from "../hostel/hostel-link";
+import { ready133 } from "../hostel/hostel-rules";
 import { need132, ready132 } from "../health/health-rules";
 import { SUBJECT, tellFamily, tellVisit, type Sender } from "../health/health-notify";
 
@@ -54,11 +56,16 @@ export async function canteen(inst: string) {
   const t = today(); const [i, s, st] = await Promise.all([supabaseAdmin.from("canteen_items").select("id, name, price, peanuts").eq("institution_id", inst).eq("active", true).order("name"), supabaseAdmin.from("canteen_sales").select("student_id, items, amount, sold_at").eq("institution_id", inst).gte("sold_at", `${t}T00:00:00+05:30`).order("sold_at", { ascending: false }), enrolled(inst)]); const K = new Map(st.map((x) => [x.id, x]));
   return { students: st.slice(0, 3000).map((x) => ({ id: x.id, name: `${x.name} · ${x.class_label} · ${x.registration_no}` })), items: check(i) as { id: string; name: string; price: number; peanuts: boolean }[], sales: (check(s) as { student_id: string; items: string; amount: number; sold_at: string }[]).map((x) => ({ ...x, student: `${K.get(x.student_id)?.name ?? ""} · ${K.get(x.student_id)?.class_label ?? ""}` })) };
 }
+const parentBlocked = (text: string | undefined) => String(text ?? "").split(",").map((b) => b.trim()).filter((b) => b.length > 2);
+/** Whether an item is one the card blocks: peanuts by the item's own mark, anything else by its name. */
+export const blockedItem = (item: { name: string; peanuts: boolean }, blocked: string[]) => blocked.some((b) => (/^peanuts?$/i.test(b) && item.peanuts) || item.name.toLowerCase().includes(b.toLowerCase().replace(/s$/, "")));
 export async function canteenCard(inst: string, studentId: string) {
   const st = await enrolledStudent(inst, studentId); if (!st) throw new HttpError(404, "Student not found.");
-  const [w, h, sp] = await Promise.all([supabaseAdmin.from("canteen_wallets").select("balance, daily_limit").eq("student_id", studentId).maybeSingle(), supabaseAdmin.from("student_health").select("allergies").eq("student_id", studentId).maybeSingle(), supabaseAdmin.from("canteen_sales").select("amount").eq("institution_id", inst).eq("student_id", studentId).gte("sold_at", `${today()}T00:00:00+05:30`)]);
+  const [w, h, sp, own] = await Promise.all([supabaseAdmin.from("canteen_wallets").select("balance, daily_limit").eq("student_id", studentId).maybeSingle(), supabaseAdmin.from("student_health").select("allergies").eq("student_id", studentId).maybeSingle(), supabaseAdmin.from("canteen_sales").select("amount").eq("institution_id", inst).eq("student_id", studentId).gte("sold_at", `${today()}T00:00:00+05:30`), supabaseAdmin.from("canteen_wallets").select("blocked").eq("student_id", studentId).eq("institution_id", inst).maybeSingle()]);
+  // what the parent blocked in their app; the column comes with migration 125
+  const barred = parentBlocked((own.data as { blocked?: string } | null)?.blocked);
   const W = (check(w) as { balance: number; daily_limit: number } | null) ?? { balance: 0, daily_limit: 150 }; const al = (check(h) as { allergies: string } | null)?.allergies ?? "";
-  return { name: st.name, class_label: st.class_label, registration_no: st.registration_no, balance: W.balance, daily_limit: W.daily_limit, spent_today: (check(sp) as { amount: number }[]).reduce((n, x) => n + x.amount, 0), blocked: /peanut/i.test(al) ? ["Peanuts"] : [] };
+  return { name: st.name, class_label: st.class_label, registration_no: st.registration_no, balance: W.balance, daily_limit: W.daily_limit, spent_today: (check(sp) as { amount: number }[]).reduce((n, x) => n + x.amount, 0), blocked: [...new Set([...(/peanut/i.test(al) ? ["Peanuts"] : []), ...barred])] };
 }
 export async function addCanteenItem(inst: string, input: unknown) {
   const i = z.object({ name: z.string().trim().min(2).max(60), price: z.number().int().min(0).max(100000), peanuts: z.boolean() }).strict().parse(input);
@@ -73,12 +80,13 @@ export async function sell(inst: string, input: unknown) {
   const i = z.object({ student_id: uid, lines: z.array(z.object({ item_id: uid, qty: z.number().int().min(1).max(20) }).strict()).min(1, "Tap an item to add it.").max(20) }).strict().parse(input);
   const [c, it] = await Promise.all([canteenCard(inst, i.student_id), canteen(inst)]); let total = 0; const names: string[] = [];
   for (const l of i.lines) { const x = it.items.find((y) => y.id === l.item_id); if (!x) throw new HttpError(404, "Item not found."); if (x.peanuts && c.blocked.includes("Peanuts")) throw new HttpError(409, `${x.name} contains peanuts and this student has a peanut allergy.`); total += x.price * l.qty; names.push(l.qty > 1 ? `${x.name} × ${l.qty}` : x.name); }
-  // items the parent has blocked in their app (matched by name); the column is added by migration 125
-  const own = await supabaseAdmin.from("canteen_wallets").select("blocked").eq("student_id", i.student_id).eq("institution_id", inst).maybeSingle();
-  const barred = String((own.data as { blocked?: string } | null)?.blocked ?? "").split(",").map((b) => b.trim().toLowerCase()).filter((b) => b.length > 2);
-  const hit = names.find((n) => barred.some((b) => n.toLowerCase().includes(b.replace(/s$/, ""))));
-  if (hit) throw new HttpError(409, `The parent has blocked ${hit.replace(/ × \d+$/, "")} for this student.`);
+  // items the parent has blocked in their app
+  const hit = i.lines.map((l) => it.items.find((y) => y.id === l.item_id)!).find((x) => blockedItem(x, c.blocked));
+  if (hit) throw new HttpError(409, `The parent has blocked ${hit.name} for this student.`);
   if (total <= 0) throw new HttpError(400, "Nothing to charge."); if (total > c.balance) throw new HttpError(409, `The wallet has only ₹${c.balance}.`); if (c.spent_today + total > c.daily_limit) throw new HttpError(409, `That goes over the daily limit of ₹${c.daily_limit}.`);
+  // from migration 133 the database takes the money and writes the sale in one step, holding the balance and the daily
+  // limit even when two counters charge the same wallet at once
+  if (await ready133()) return { amount: total, balance: check(await supabaseAdmin.rpc("canteen_charge", { p_inst: inst, p_student: i.student_id, p_items: names.join(", "), p_amount: total })) as number };
   check(await supabaseAdmin.from("canteen_wallets").upsert({ student_id: i.student_id, institution_id: inst, balance: c.balance - total, daily_limit: c.daily_limit }).select("student_id"));
   check(await supabaseAdmin.from("canteen_sales").insert({ institution_id: inst, student_id: i.student_id, items: names.join(", "), amount: total }).select("id")); return { amount: total, balance: c.balance - total };
 }
@@ -158,6 +166,7 @@ export async function gatePassAction(inst: string, id: string, input: unknown, a
   const p = check(await supabaseAdmin.from("gate_passes").select("code, for_kind, person_ref, name, picked_up_by").eq("id", id).eq("institution_id", inst).maybeSingle()) as { code: string; for_kind: string; person_ref: string | null; name: string; picked_up_by: string } | null;
   const note = p?.for_kind === "Student" && p.person_ref ? passNotice(action, p, at) : null;
   if (note) await tellParents(inst, p!.person_ref!, note[0], note[1]);
+  if (p?.for_kind === "Student") await passMoved(inst, id, action, at, actor ?? null);
   return done;
 }
 
