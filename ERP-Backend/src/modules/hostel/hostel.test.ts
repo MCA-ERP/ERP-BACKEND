@@ -74,6 +74,8 @@ describe("who may sleep where", () => {
     expect(sql).toContain("CREATE TRIGGER hostel_room_guard");
     for (const t of ["hostel_mess_bills", "hostel_applications", "hostel_room_changes", "mess_feedback"]) expect(sql).toContain(`ALTER TABLE public.${t} ENABLE ROW LEVEL SECURITY`);
     expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.canteen_charge\(UUID, UUID, TEXT, INTEGER\) FROM PUBLIC, anon, authenticated/);
+    // CI applies every migration to a plain Postgres, which has no Supabase roles: each such statement is guarded
+    for (const line of sql.split("\n").filter((l) => /^(REVOKE|GRANT)\b.*\b(anon|authenticated|service_role)\b/.test(l))) expect(line).toBe("");
   });
 });
 

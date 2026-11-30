@@ -166,8 +166,16 @@ BEGIN
     INSERT INTO public.canteen_sales (institution_id, student_id, items, amount) VALUES (p_inst, p_student, left(p_items, 300), p_amount);
     RETURN w.balance - p_amount;
 END $$;
-REVOKE ALL ON FUNCTION public.canteen_charge(UUID, UUID, TEXT, INTEGER) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.canteen_charge(UUID, UUID, TEXT, INTEGER) TO service_role;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        REVOKE ALL ON FUNCTION public.canteen_charge(UUID, UUID, TEXT, INTEGER) FROM PUBLIC, anon, authenticated;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+        GRANT EXECUTE ON FUNCTION public.canteen_charge(UUID, UUID, TEXT, INTEGER) TO service_role;
+    END IF;
+END;
+$$;
 
 -- ── monthly mess charges, collected in Fee & Finance with the other dues; one a student a month ──
 CREATE TABLE IF NOT EXISTS public.hostel_mess_bills (
@@ -234,8 +242,16 @@ DROP TRIGGER IF EXISTS hostel_room_guard ON public.hostel_rooms;
 CREATE TRIGGER hostel_room_guard BEFORE UPDATE OF maintenance ON public.hostel_rooms FOR EACH ROW EXECUTE FUNCTION public.hostel_room_guard();
 
 -- the database functions are for the triggers only
-REVOKE ALL ON FUNCTION public.hostel_bed_check(UUID, UUID, UUID) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.hostel_bed_check(UUID, UUID, UUID) TO service_role;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        REVOKE ALL ON FUNCTION public.hostel_bed_check(UUID, UUID, UUID) FROM PUBLIC, anon, authenticated;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+        GRANT EXECUTE ON FUNCTION public.hostel_bed_check(UUID, UUID, UUID) TO service_role;
+    END IF;
+END;
+$$;
 
 -- ── SMS and WhatsApp to residents' parents; they send once the platform team adds the provider's template id ──
 INSERT INTO public.message_templates (name, key, channel, body, is_active)
