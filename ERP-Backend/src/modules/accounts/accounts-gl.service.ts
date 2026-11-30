@@ -26,7 +26,7 @@ const DEFAULT_CHART: [string, string, Group][] = [
   ["5401", "Mess provisions", "Expenses"], ["5501", "Stationery and printing", "Expenses"], ["5503", "Store purchases (uniforms and books)", "Expenses"], ["5601", "Repairs and maintenance", "Expenses"],
   ["5701", "Lab and library purchases", "Expenses"], ["5702", "IT and classroom equipment", "Expenses"], ["5801", "Events and activities", "Expenses"], ["5901", "Bank charges", "Expenses"], ["5999", "Other expenses", "Expenses"],
 ];
-const INCOME_OF: Record<string, string> = { fees: "4101", transport: "4201", hostel: "4301", late: "4901" };
+const INCOME_OF: Record<string, string> = { fees: "4101", transport: "4201", hostel: "4301", mess: "4302", late: "4901" };
 const book = (mode: string | null) => (mode === "Cash" ? CASH : BANK);
 
 export interface Account { code: string; name: string; grp: Group; opening: number }

@@ -49,6 +49,7 @@ import * as cm from "./comm.service";
 import * as cm2 from "./comm2.service";
 import * as sv from "./survey.service";
 import * as ho from "./hostel.service";
+import { hostelRules, saveHostelRules } from "../hostel/hostel-rules";
 import * as cam from "./campus.service";
 import * as h2 from "./health2.service";
 import * as hs from "../health/setup.service";
@@ -838,6 +839,9 @@ schoolRouter.get("/comm/surveys/:id/results", adminOnly, h((req, _res, inst) => 
 schoolRouter.get("/comm/teacher-feedback", adminOnly, h((req, _res, inst) => sv.teacherFeedback(inst)));
 schoolRouter.get("/hostel/hostels", adminOnly, h((req, _res, inst) => ho.hostels(inst)));
 schoolRouter.post("/hostel/hostels", adminOnly, h(async (req, res, inst) => { res.status(201); return ho.addHostel(inst, req.body); }));
+schoolRouter.patch("/hostel/hostels/:id", adminOnly, h((req, _res, inst) => ho.editHostel(inst, uuid(req), req.body)));
+schoolRouter.get("/hostel/rules", adminOnly, h((req, _res, inst) => hostelRules(inst)));
+schoolRouter.put("/hostel/rules", adminOnly, h((req, _res, inst) => saveHostelRules(inst, req.body)));
 schoolRouter.get("/hostel/buildings", adminOnly, h((req, _res, inst) => ho.buildings(inst)));
 schoolRouter.get("/hostel/rooms", adminOnly, h((req, _res, inst) => ho.rooms(inst)));
 schoolRouter.patch("/hostel/rooms/:id", adminOnly, h((req, _res, inst) => ho.setMaintenance(inst, uuid(req), req.body)));

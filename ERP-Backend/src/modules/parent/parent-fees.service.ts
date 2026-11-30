@@ -54,7 +54,7 @@ export async function allFees(inst: string, me: string) {
     const paidFor = (id: string) => f.paid_lines.filter((l) => l.payment_id === id);
     return {
       dues: f.terms.filter((t) => t.due > 0).map((t) => ({ student_id: c.id, child: c.first_name, class_label: c.class_label, term: t.term, name: t.name, due_date: t.due_date, amount: t.due, late: t.late, status: t.status, payable: f.lines.some((l) => l.term === t.term) })),
-      payments: f.payments.filter((p) => p.status === "Paid").map((p) => ({ id: p.id, student_id: c.id, child: c.first_name, class_label: c.class_label, term: [...new Set(paidFor(p.id).map((l) => `Term ${l.line_key.slice(1).split(":")[0]}`))].join(", "), receipt_no: p.receipt_no, total: p.total, paid_on: p.paid_on, mode: p.mode })),
+      payments: f.payments.filter((p) => p.status === "Paid").map((p) => ({ id: p.id, student_id: c.id, child: c.first_name, class_label: c.class_label, term: [...new Set(paidFor(p.id).map((l) => (l.line_key.endsWith(":mess") ? "Mess" : `Term ${l.line_key.slice(1).split(":")[0]}`)))].join(", "), receipt_no: p.receipt_no, total: p.total, paid_on: p.paid_on, mode: p.mode })),
     };
   }));
   return {

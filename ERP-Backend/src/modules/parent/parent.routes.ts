@@ -154,11 +154,18 @@ parentRouter.put("/wallet", fees, h(({ inst, me, req }) => li.saveWallet(inst, m
 parentRouter.post("/wallet/order", fees, h(({ inst, me, req }) => li.topUpOrder(inst, me, req.body), 201));
 parentRouter.post("/wallet/verify", fees, h(({ inst, me, req }) => li.topUpVerify(inst, me, req.body)));
 
+// ── hostel: the child's bed, outings and complaints ──
+const boarding = any("hostel");
+parentRouter.get("/hostel", boarding, h(({ inst, me, req }) => li.hostel(inst, me, child(req))));
+parentRouter.post("/hostel/complaints", boarding, h(({ inst, me, req }) => li.hostelComplaint(inst, me, req.body), 201));
+parentRouter.post("/hostel/room-change", boarding, h(({ inst, me, req }) => li.hostelRoomChange(inst, me, req.body), 201));
+parentRouter.post("/hostel/meal-rating", boarding, h(({ inst, me, req }) => li.messRating(inst, me, req.body), 201));
+
 // ── requests to the school offices ──
 parentRouter.get("/office-requests", seen, h(({ inst, me }) => li.myOfficeRequests(inst, me)));
 parentRouter.get("/office-requests/stops", transport, h(({ inst }) => li.transportStops(inst)));
 parentRouter.post("/office-requests", h(({ inst, me, mods, req }) => {
-  const need: Record<string, string[]> = { transport: ["transport"], hostel: ["hostel"], counselling: [], medication: ["health_welfare"], pickup: [] };
+  const need: Record<string, string[]> = { transport: ["transport"], hostel: ["hostel"], hostel_leave: ["hostel"], counselling: [], medication: ["health_welfare"], pickup: [] };
   const codes = need[String(req.body?.kind)] ?? [];
   if (codes.length && !codes.some((c) => mods.includes(c))) throw new HttpError(403, "Your school's plan does not include this feature.");
   return li.officeRequest(inst, me, req.body);

@@ -100,7 +100,7 @@ export async function ledger(inst: string, book?: string) {
 
 // ═════════════ reports and the live dashboard ═════════════
 const MODE_LABEL: Record<string, string> = { UPI: "UPI", Bank: "Net banking", Cash: "Cash", Card: "Card", Cheque: "Cheque" };
-const TYPE_LABEL: Record<string, string> = { fees: "Tuition and school fees", transport: "Transport", hostel: "Hostel", late: "Late fees" };
+const TYPE_LABEL: Record<string, string> = { fees: "Tuition and school fees", transport: "Transport", hostel: "Hostel", mess: "Hostel mess", late: "Late fees" };
 export async function reports(inst: string) {
   const now = today(); const ms = now.slice(0, 7) + "-01"; const ys = await yearStart(inst);
   const [ov, pays, lines, cons, exps, ro] = await Promise.all([
