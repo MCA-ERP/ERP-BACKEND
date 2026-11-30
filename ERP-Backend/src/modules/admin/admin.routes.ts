@@ -17,6 +17,7 @@ import { subscriptionsRouter } from "./admin.subscriptions.routes";
 import { moduleConfigRouter } from "./admin.module-config.routes";
 import { usersRouter } from "./admin.users.routes";
 import { rolesRouter } from "./admin.roles.routes";
+import { eduGroupsRouter } from "./edu-groups.routes";
 import * as topbar from "./topbar.service";
 import * as dash from "./dashboard.service";
 import * as assist from "./assist.service";
@@ -456,6 +457,7 @@ adminRouter.use(subscriptionsRouter);
 adminRouter.use(moduleConfigRouter);
 adminRouter.use(usersRouter);
 adminRouter.use(rolesRouter);
+adminRouter.use("/edu-groups", eduGroupsRouter);
 
 // the top bar: one search box and the bell
 const canView = (req: Request) => (area: string) => req.user?.role === "SuperAdmin" || !!req.user?.permissions.includes(`platform.${area}.view`);

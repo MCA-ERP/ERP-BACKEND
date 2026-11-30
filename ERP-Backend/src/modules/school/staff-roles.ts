@@ -5,7 +5,7 @@
 export const HR_MAY_CREATE = ["Faculty", "ClassTeacher", "Librarian", "Receptionist", "SchoolNurse", "Counsellor", "TransportManager", "MessManager", "StoreIncharge", "ExamCoordinator", "Registrar", "AdmissionsHead", "FrontOfficeSecurity", "HostelWarden"];
 
 /** Accounts that are never created through staff registration. */
-const NOT_STAFF = ["SuperAdmin", "Student", "Parent", "Applicant"];
+const NOT_STAFF = ["SuperAdmin", "Student", "Parent", "Applicant", "GroupManagement"];
 /** Roles above the Principal. */
 const ABOVE_PRINCIPAL = ["InstitutionAdmin", "Chairman"];
 
