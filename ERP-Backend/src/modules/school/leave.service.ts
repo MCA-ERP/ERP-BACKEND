@@ -5,6 +5,15 @@ import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
 
 /** A staff member's own leave: the balance, applying, and the requests they have made. */
+/** Whether the school belongs to an education group with a management login that may decide the Principal's leave. */
+async function hasChairman(inst: string): Promise<boolean> {
+  const link = await supabaseAdmin.from("edu_group_schools").select("group_id").eq("institution_id", inst).maybeSingle();
+  const group = (link.data as { group_id?: string } | null)?.group_id;
+  if (!group) return false;
+  const who = await supabaseAdmin.from("edu_group_members").select("profile_id").eq("group_id", group).limit(1);
+  return !!who.data?.length;
+}
+
 export const LEAVE_TYPES = ["Casual", "Sick", "Earned"] as const;
 type LeaveType = (typeof LEAVE_TYPES)[number];
 
@@ -61,7 +70,7 @@ export async function myLeave(inst: string, profileId: string) {
   return {
     year: year.label,
     person: person ? { name: `${person.first_name} ${person.last_name}`.trim(), role: (Array.isArray(person.roles) ? person.roles[0] : person.roles)?.display_name ?? "" } : null,
-    approver: isPrincipal ? (a0 ? `${a0.first_name} ${a0.last_name}`.trim() + " (School Admin)" : "the school administrator") : p0 ? `${p0.first_name} ${p0.last_name}`.trim() + " (Principal)" : "the school administrator",
+    approver: isPrincipal ? (a0 ? `${a0.first_name} ${a0.last_name}`.trim() + " (School Admin)" : "the school administrator") + ((await hasChairman(inst)) ? " or the Chairman" : "") : p0 ? `${p0.first_name} ${p0.last_name}`.trim() + " (Principal)" : "the school administrator",
     balance,
     requests: list,
     policy: [

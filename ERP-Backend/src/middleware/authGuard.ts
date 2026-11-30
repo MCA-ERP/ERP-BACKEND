@@ -7,6 +7,7 @@ import { getRolePermissions, getRoleModuleLimit } from "../lib/permissions";
 import { getEntitlements } from "../lib/entitlements";
 import { checkSession, sessionIdOf } from "../lib/sessions";
 import { maintenanceState } from "../lib/maintenance";
+import { GROUP_ROLE, groupMayCall } from "../lib/group-role";
 
 export interface AuthenticatedUser {
   id: string;
@@ -162,8 +163,15 @@ export async function authGuard(req: Request, res: Response, next: NextFunction)
       return;
     }
 
+    // a management login belongs to no school and opens only the management portal and the sign-in routes
+    const group = roleData.name === GROUP_ROLE;
+    if (group && (profile.institution_id || !groupMayCall(req.originalUrl ?? ""))) {
+      res.status(403).json({ error: profile.institution_id ? "This management login is linked to a school. Contact My Class Assist support." : "A management login can open only the Management portal." });
+      return;
+    }
+
     // Planned work: school users see the message while the platform team keeps working.
-    if (profile.institution_id && roleData.name !== "SuperAdmin") {
+    if ((profile.institution_id || group) && roleData.name !== "SuperAdmin") {
       const m = await maintenanceState();
       if (m.active) {
         res.status(503).json({ error: m.message, code: "MAINTENANCE", ends_at: m.ends_at });
@@ -206,7 +214,7 @@ export async function authGuard(req: Request, res: Response, next: NextFunction)
       roleDisplayName: roleData.display_name || roleData.name,
       institutionId: profile.institution_id ?? undefined,
       campusId: profile.campus_id ?? undefined,
-      permissions: limitAdminPermissions(await getRolePermissions(profile.role_id), roleData.name, profile.admin_access ?? undefined),
+      permissions: group ? [] : limitAdminPermissions(await getRolePermissions(profile.role_id), roleData.name, profile.admin_access ?? undefined),
       modules,
       mustChangePassword: profile.must_change_password === true,
     };
