@@ -1,5 +1,6 @@
 import express, { Router, Request, Response, NextFunction } from "express";
 import { z } from "zod";
+import { auditRead } from "../../lib/health-privacy";
 import { authGuard } from "../../middleware/authGuard";
 import { requireRoles } from "../../middleware/rbacGuard";
 import { requireInstitutionId } from "../../lib/tenant";
@@ -61,6 +62,7 @@ const homework = any("homework");
 const online = any("online_classes", "homework");
 const transport = any("transport");
 const health = any("health_welfare");
+const seen = auditRead("health");
 const library = any("library");
 const mess = any("cafeteria", "hostel");
 const events = any("activities_events", "photo_gallery");
@@ -133,7 +135,7 @@ parentRouter.post("/fees/verify", fees, h(({ inst, me, req }) => fe.payVerify(in
 parentRouter.post("/fees/concessions", fees, h(({ inst, me, req }) => fe.askConcession(inst, me, req.body), 201));
 
 // ── requests ──
-parentRouter.get("/requests", h(({ inst, me, mods, req }) => sc.requests(inst, me, mods, child(req))));
+parentRouter.get("/requests", seen, h(({ inst, me, mods, req }) => sc.requests(inst, me, mods, child(req))));
 parentRouter.post("/requests", h(({ inst, me, mods, req }) => sc.raise(inst, me, mods, req.body), 201));
 
 // ── communication ──
@@ -153,7 +155,7 @@ parentRouter.post("/wallet/order", fees, h(({ inst, me, req }) => li.topUpOrder(
 parentRouter.post("/wallet/verify", fees, h(({ inst, me, req }) => li.topUpVerify(inst, me, req.body)));
 
 // ── requests to the school offices ──
-parentRouter.get("/office-requests", h(({ inst, me }) => li.myOfficeRequests(inst, me)));
+parentRouter.get("/office-requests", seen, h(({ inst, me }) => li.myOfficeRequests(inst, me)));
 parentRouter.get("/office-requests/stops", transport, h(({ inst }) => li.transportStops(inst)));
 parentRouter.post("/office-requests", h(({ inst, me, mods, req }) => {
   const need: Record<string, string[]> = { transport: ["transport"], hostel: ["hostel"], counselling: [], medication: ["health_welfare"], pickup: [] };
@@ -195,7 +197,7 @@ parentRouter.post("/health/updates/:id/file", health, fileBody, h(({ inst, me, r
 // ── school life and care ──
 parentRouter.get("/events", events, h(({ inst, me, mods }) => sc.events(inst, me, mods)));
 parentRouter.get("/transport", transport, h(({ inst, me, req }) => sc.transport(inst, me, child(req))));
-parentRouter.get("/health", health, h(({ inst, me, req }) => sc.health(inst, me, child(req))));
+parentRouter.get("/health", health, seen, h(({ inst, me, req }) => sc.health(inst, me, child(req))));
 parentRouter.post("/library/issues/:id/renew", library, h(({ inst, me, req }) => sc.renewBook(inst, me, child(req), uuid(req))));
 parentRouter.get("/library", library, h(({ inst, me, req }) => sc.library(inst, me, child(req))));
 parentRouter.get("/mess", mess, h(({ inst, me, req }) => sc.mess(inst, me, child(req))));

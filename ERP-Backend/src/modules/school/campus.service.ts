@@ -8,6 +8,8 @@ import { staffList } from "./attendance2.service";
 import { allocations, mealPlans, rooms } from "./hostel.service";
 import { payments } from "./fees.service";
 import { passNotice, tellParents } from "./gate-shared";
+import { need132, ready132 } from "../health/health-rules";
+import { SUBJECT, tellFamily, tellVisit, type Sender } from "../health/health-notify";
 
 /** Hostel complaints, fees and canteen; day-scholar menu; visitors, gate passes and incidents; student health. */
 const uid = z.string().uuid();
@@ -179,7 +181,8 @@ export async function editContact(inst: string, id: string, input: unknown) {
 }
 
 // ═════════════ student health ═════════════
-export const VACCINES = ["BCG", "Hepatitis B", "Polio", "MMR", "Typhoid", "Tdap booster"];
+/** The vaccines the school keeps. The health desk's register shows the first seven; the others stay for older entries. */
+export const VACCINES = ["BCG", "Hepatitis B", "MMR", "DPT booster 2", "Typhoid", "Td", "HPV", "Polio", "Tdap booster"];
 export async function health(inst: string) {
   const [st, h, v, u] = await Promise.all([enrolled(inst), supabaseAdmin.from("student_health").select("student_id, blood_group, allergies, conditions, contact1_name, contact1_mobile, contact2_name, contact2_mobile").eq("institution_id", inst).limit(10000), supabaseAdmin.from("student_vaccines").select("student_id, vaccine, status").eq("institution_id", inst).limit(60000), supabaseAdmin.from("parent_health_updates").select("*").eq("institution_id", inst).order("sent_on", { ascending: false }).limit(2000)]);
   const H = new Map((check(h) as { student_id: string; blood_group: string; allergies: string; conditions: string; contact1_name: string; contact1_mobile: string; contact2_name: string; contact2_mobile: string }[]).map((x) => [x.student_id, x])); const V = check(v) as { student_id: string; vaccine: string; status: string }[]; const K = new Map(st.map((x) => [x.id, x]));
@@ -187,46 +190,82 @@ export async function health(inst: string) {
     updates: (check(u) as { id: string; code: string; student_id: string; parent_name: string; kind: string; details: string; attachment: string; sent_on: string; status: string; attachment_path?: string | null }[]).map(({ attachment_path, ...x }) => ({ ...x, has_file: !!attachment_path, student: K.get(x.student_id)?.name ?? "", class_label: K.get(x.student_id)?.class_label ?? "" })) };
 }
 export async function saveHealth(inst: string, studentId: string, input: unknown) {
-  const i = z.object({ blood_group: z.enum(["", "A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]), allergies: z.string().trim().max(160), conditions: z.string().trim().max(160), contact1_name: z.string().trim().max(80), contact1_mobile: z.string().trim().max(20), contact2_name: z.string().trim().max(80), contact2_mobile: z.string().trim().max(20) }).strict().parse(input);
+  const i = z.object({ blood_group: z.enum(["", "A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]), allergies: z.string().trim().max(160), conditions: z.string().trim().max(160), contact1_name: z.string().trim().max(80), contact1_mobile: z.string().trim().max(20), contact2_name: z.string().trim().max(80), contact2_mobile: z.string().trim().max(20), severe_allergy: z.boolean().optional(), doctor_name: z.string().trim().max(80).optional(), doctor_phone: z.string().trim().max(20).optional(), insurance: z.string().trim().max(120).optional(), care_note: z.string().trim().max(200).optional() }).strict().parse(input);
+  // family doctor, insurance, severity and the care note are columns of migration 132
+  if (["severe_allergy", "doctor_name", "doctor_phone", "insurance", "care_note"].some((k) => k in i)) await need132();
   if (!(await enrolledStudent(inst, studentId))) throw new HttpError(404, "Student not found."); check(await supabaseAdmin.from("student_health").upsert({ student_id: studentId, institution_id: inst, ...i, updated_on: today() }).select("student_id")); return { ok: true };
 }
 export async function saveVaccines(inst: string, studentId: string, input: unknown) {
   const i = z.object({ vax: z.record(z.string(), z.enum(["Given", "Due", "Not due"])) }).strict().parse(input); const rows = Object.entries(i.vax).filter(([n]) => VACCINES.includes(n)).map(([vaccine, status]) => ({ student_id: studentId, institution_id: inst, vaccine, status }));
   if (!(await enrolledStudent(inst, studentId))) throw new HttpError(404, "Student not found."); if (rows.length) check(await supabaseAdmin.from("student_vaccines").upsert(rows).select("student_id")); return { ok: true };
 }
-export async function remindParent(inst: string, studentId: string) {
+export async function remindParent(inst: string, studentId: string, from: Sender = { profile: null, mods: [] }) {
   const h = (await health(inst)).students.find((x) => x.id === studentId); if (!h) throw new HttpError(404, "Student not found."); const due = VACCINES.filter((n) => h.vax[n] === "Due"); if (!due.length) throw new HttpError(409, "Nothing is due.");
-  return check(await supabaseAdmin.from("comm_messages").insert({ institution_id: inst, channel: "In-App", title: `Vaccination due · ${h.name}`, message: `${h.name} is due for: ${due.join(", ")}. Please share the vaccination card.`, audience: "All parents", class_label: h.class_label, recipients: 1 }).select("ref").single());
+  // to this child's own parents only; which vaccine is due is shown in the app, not in the message
+  const sent = await tellFamily(inst, studentId, SUBJECT.vaccine, `${h.name} has a vaccination due. Open Health in the parent app to see it, and share the vaccination card with the school nurse.`, from, { text: true });
+  if (!sent.app) throw new HttpError(409, "No parent is linked to this student yet.");
+  return { sent: sent.app, texted: sent.texted };
 }
 export async function healthDocument(inst: string, id: string) {
   const r = check(await supabaseAdmin.from("parent_health_updates").select("attachment_path").eq("id", id).eq("institution_id", inst).maybeSingle()) as { attachment_path: string | null } | null;
   if (!r?.attachment_path) throw new HttpError(404, "No document is stored for this update.");
   return privateLink("health-docs", r.attachment_path);
 }
-export async function decideHealthUpdate(inst: string, id: string, input: unknown) {
-  const { action } = z.object({ action: z.enum(["accept", "return"]) }).strict().parse(input); return upd("parent_health_updates", inst, id, { status: action === "accept" ? "Accepted" : "Returned" }, { status: "Pending" });
+export async function decideHealthUpdate(inst: string, id: string, input: unknown, from: Sender = { profile: null, mods: [] }) {
+  const { action } = z.object({ action: z.enum(["accept", "return"]) }).strict().parse(input); const done = await upd("parent_health_updates", inst, id, { status: action === "accept" ? "Accepted" : "Returned" }, { status: "Pending" });
+  const u = check(await supabaseAdmin.from("parent_health_updates").select("code, student_id").eq("id", id).eq("institution_id", inst).maybeSingle()) as { code: string; student_id: string } | null;
+  // the reply goes back to the parent who sent it
+  if (u?.student_id) await tellFamily(inst, u.student_id, SUBJECT.update, action === "accept" ? `Your health update ${u.code} was received and accepted by the school.` : `Your health update ${u.code} was returned. Please contact the school nurse.`, from).catch((err) => console.error("Health reply failed:", err instanceof Error ? err.message : err));
+  return done;
 }
 
 // ═════════════ medical visits and first aid ═════════════
-export const COMPLAINTS = ["Headache", "Fever", "Injury", "Allergic reaction", "Vomiting", "Asthma attack", "Stomach ache", "Other"];
+export const COMPLAINTS = ["Headache", "Fever", "Injury", "Allergic reaction", "Vomiting", "Asthma attack", "Stomach ache", "Dizziness", "Period pain", "Other"];
+const VISIT_COLS = "id, visit_date, student_id, complaint, treatment, seen_by, in_time, status";
 export async function medicalVisits(inst: string) {
-  const [v, st, sf] = await Promise.all([supabaseAdmin.from("medical_visits").select("id, visit_date, student_id, complaint, treatment, seen_by, in_time, status").eq("institution_id", inst).order("visit_date", { ascending: false }).order("in_time", { ascending: false }).limit(3000), enrolled(inst), staffList(inst)]); const K = new Map(st.map((x) => [x.id, x]));
-  return { complaints: COMPLAINTS, staff: sf.map((x) => x.name), students: st.slice(0, 3000).map((x) => ({ id: x.id, name: `${x.name} · ${x.class_label}` })), items: (check(v) as { id: string; visit_date: string; student_id: string; complaint: string; treatment: string; seen_by: string; in_time: string | null; status: string }[]).map((x) => ({ ...x, student: K.get(x.student_id)?.name ?? "", class_label: K.get(x.student_id)?.class_label ?? "" })) };
+  const [v, st, sf] = await Promise.all([supabaseAdmin.from("medical_visits").select((await ready132()) ? `${VISIT_COLS}, bed, temperature, pulse, spo2, notes, out_time` : VISIT_COLS).eq("institution_id", inst).order("visit_date", { ascending: false }).order("in_time", { ascending: false }).limit(3000), enrolled(inst), staffList(inst)]); const K = new Map(st.map((x) => [x.id, x]));
+  return { complaints: COMPLAINTS, staff: sf.map((x) => x.name), students: st.slice(0, 3000).map((x) => ({ id: x.id, name: `${x.name} · ${x.class_label}` })), items: (check(v) as unknown as { id: string; visit_date: string; student_id: string; complaint: string; treatment: string; seen_by: string; in_time: string | null; status: string; bed?: number | null; temperature?: number | null; pulse?: number | null; spo2?: number | null; notes?: string; out_time?: string | null }[]).map((x) => ({ ...x, student: K.get(x.student_id)?.name ?? "", class_label: K.get(x.student_id)?.class_label ?? "", registration_no: K.get(x.student_id)?.registration_no ?? "" })) };
 }
-export async function addVisit(inst: string, input: unknown) {
-  const i = z.object({ visit_date: date, student_id: uid, complaint: z.enum(COMPLAINTS as [string, ...string[]]), treatment: z.string().trim().min(2, "Say what was done.").max(120), seen_by: z.string().trim().min(2).max(80), in_time: hm.nullable().optional() }).strict().parse(input);
-  if (!(await enrolledStudent(inst, i.student_id))) throw new HttpError(404, "Student not found."); return check(await supabaseAdmin.from("medical_visits").insert({ institution_id: inst, ...i, in_time: i.in_time ?? nowHm() }).select("id").single());
+export const VISIT_STATES = ["In clinic", "Back to class", "Sent home", "Hospital"] as const;
+export async function addVisit(inst: string, input: unknown, from: Sender = { profile: null, mods: [] }) {
+  const i = z.object({ visit_date: date, student_id: uid, complaint: z.enum(COMPLAINTS as [string, ...string[]]), treatment: z.string().trim().min(2, "Say what was done.").max(120), seen_by: z.string().trim().min(2).max(80), in_time: hm.nullable().optional(), status: z.enum(VISIT_STATES).optional(), bed: z.number().int().min(1).max(50).nullable().optional(), temperature: z.number().min(90, "Check the temperature (°F).").max(110, "Check the temperature (°F).").optional(), pulse: z.number().int().min(30, "Check the pulse.").max(240, "Check the pulse.").optional(), spo2: z.number().int().min(50, "Check the SpO₂.").max(100, "Check the SpO₂.").optional(), notes: z.string().trim().max(200).optional() }).strict().parse(input);
+  const st = await enrolledStudent(inst, i.student_id); if (!st) throw new HttpError(404, "Student not found.");
+  const status = i.status ?? "In clinic"; const bed = status === "In clinic" ? i.bed ?? null : null;
+  // vital signs and the note are columns of migration 132
+  const vitals = Object.fromEntries((["temperature", "pulse", "spo2", "notes"] as const).filter((k) => i[k] !== undefined && i[k] !== "").map((k) => [k, i[k]]));
+  if (bed !== null || Object.keys(vitals).length) await need132();
+  if (status === "In clinic") {
+    const open = (check(await supabaseAdmin.from("medical_visits").select("id").eq("institution_id", inst).eq("student_id", i.student_id).eq("status", "In clinic").limit(1)) ?? []) as unknown[];
+    if (open.length) throw new HttpError(409, `${st.name} is already in the sick room.`);
+    if (bed !== null && ((check(await supabaseAdmin.from("medical_visits").select("id").eq("institution_id", inst).eq("status", "In clinic").eq("bed", bed).limit(1)) ?? []) as unknown[]).length) throw new HttpError(409, `Bed ${bed} is taken.`);
+  }
+  const at = i.in_time ?? nowHm();
+  const made = check(await supabaseAdmin.from("medical_visits").insert({ institution_id: inst, visit_date: i.visit_date, student_id: i.student_id, complaint: i.complaint, treatment: i.treatment, seen_by: i.seen_by, status, in_time: at, ...(bed === null ? {} : { bed }), ...vitals, ...(status !== "In clinic" && (await ready132()) ? { out_time: at } : {}) }).select("id").single()) as { id: string };
+  // the parents hear when the visit is today's, not when an old one is typed in
+  if (i.visit_date === today()) await tellVisit(inst, i.student_id, st.name, status, at, from);
+  return made;
 }
-export async function setVisit(inst: string, id: string, input: unknown) {
-  const { status } = z.object({ status: z.enum(["Back to class", "Sent home", "Hospital"]) }).strict().parse(input); return upd("medical_visits", inst, id, { status }, { status: "In clinic" });
+export async function setVisit(inst: string, id: string, input: unknown, from: Sender = { profile: null, mods: [] }) {
+  const { status } = z.object({ status: z.enum(["Back to class", "Sent home", "Hospital"]) }).strict().parse(input); const done = await upd("medical_visits", inst, id, { status, ...((await ready132()) ? { out_time: nowHm() } : {}) }, { status: "In clinic" });
+  // "back to class" needs no second message; going home or to hospital does
+  if (status !== "Back to class") {
+    const v = check(await supabaseAdmin.from("medical_visits").select("student_id, in_time, visit_date").eq("id", id).eq("institution_id", inst).maybeSingle()) as { student_id: string; in_time: string | null; visit_date: string } | null;
+    const st = v?.student_id && v.visit_date === today() ? await enrolledStudent(inst, v.student_id) : undefined;
+    if (st) await tellVisit(inst, v!.student_id, st.name, status, v!.in_time ?? nowHm(), from);
+  }
+  return done;
 }
+const INCIDENT_COLS = "id, code, student_id, what, place, severity, parent_told, incident_date, status";
 export async function firstAid(inst: string) {
-  const [f, st] = await Promise.all([supabaseAdmin.from("first_aid").select("id, code, student_id, what, place, severity, parent_told, incident_date, status").eq("institution_id", inst).order("incident_date", { ascending: false }).order("code", { ascending: false }).limit(3000), enrolled(inst)]); const K = new Map(st.map((x) => [x.id, x]));
-  return { students: st.slice(0, 3000).map((x) => ({ id: x.id, name: `${x.name} · ${x.class_label}` })), items: (check(f) as { id: string; code: string; student_id: string; what: string; place: string; severity: string; parent_told: string; incident_date: string; status: string }[]).map((x) => ({ ...x, student: K.get(x.student_id)?.name ?? "", class_label: K.get(x.student_id)?.class_label ?? "" })) };
+  const [f, st] = await Promise.all([supabaseAdmin.from("first_aid").select((await ready132()) ? `${INCIDENT_COLS}, incident_time, first_aid_given, witnesses` : INCIDENT_COLS).eq("institution_id", inst).order("incident_date", { ascending: false }).order("code", { ascending: false }).limit(3000), enrolled(inst)]); const K = new Map(st.map((x) => [x.id, x]));
+  return { students: st.slice(0, 3000).map((x) => ({ id: x.id, name: `${x.name} · ${x.class_label}` })), items: (check(f) as unknown as { id: string; code: string; student_id: string; what: string; place: string; severity: string; parent_told: string; incident_date: string; status: string; incident_time?: string; first_aid_given?: string; witnesses?: string }[]).map((x) => ({ ...x, student: K.get(x.student_id)?.name ?? "", class_label: K.get(x.student_id)?.class_label ?? "" })) };
 }
 export async function addFirstAid(inst: string, input: unknown) {
-  const i = z.object({ student_id: uid, what: z.string().trim().min(3, "Say what happened.").max(160), place: z.string().trim().max(60).optional(), severity: z.enum(["Minor", "Moderate", "Serious"]), parent_told: z.string().trim().max(60).optional(), incident_date: date.optional() }).strict().parse(input);
-  if (!(await enrolledStudent(inst, i.student_id))) throw new HttpError(404, "Student not found."); return check(await supabaseAdmin.from("first_aid").insert({ institution_id: inst, student_id: i.student_id, what: i.what, place: i.place ?? "", severity: i.severity, parent_told: i.parent_told ?? "", incident_date: i.incident_date ?? today() }).select("id, code").single());
+  const i = z.object({ student_id: uid, what: z.string().trim().min(3, "Say what happened.").max(160), place: z.string().trim().max(60).optional(), severity: z.enum(["Minor", "Moderate", "Serious"]), parent_told: z.string().trim().max(60).optional(), incident_date: date.optional(), incident_time: hm.optional(), first_aid_given: z.string().trim().max(200).optional(), witnesses: z.string().trim().max(160).optional() }).strict().parse(input);
+  if (!(await enrolledStudent(inst, i.student_id))) throw new HttpError(404, "Student not found.");
+  const more = Object.fromEntries((["incident_time", "first_aid_given", "witnesses"] as const).filter((k) => i[k]).map((k) => [k, i[k]]));
+  if (Object.keys(more).length) await need132();
+  return check(await supabaseAdmin.from("first_aid").insert({ institution_id: inst, student_id: i.student_id, what: i.what, place: i.place ?? "", severity: i.severity, parent_told: i.parent_told ?? "", incident_date: i.incident_date ?? today(), ...more }).select("id, code").single());
 }
 export async function setFirstAid(inst: string, id: string, input: unknown) {
   const { status } = z.object({ status: z.enum(["Open", "Follow-up", "Closed"]) }).strict().parse(input); return upd("first_aid", inst, id, { status });

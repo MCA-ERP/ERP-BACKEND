@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { supabaseAdmin } from "../../db/client";
+import { isSensitiveWrite } from "../lib/health-privacy";
 
 // secrets by any name containing them; identity, bank and statutory numbers by their exact field name
 const SENSITIVE_KEYS = /pass(word)?|secret|token|api[_-]?key|^(pan|aadhaar|aadhaar_last4|bank_account|account_number|debit_account|ifsc|uan|esi_no|id_last4)$/i;
@@ -39,7 +40,8 @@ export async function auditLogger(req: Request, res: Response, next: NextFunctio
           institution_id: req.user?.institutionId || null,
           action: `${denied ? `DENIED ${res.statusCode} ` : ""}${req.method} ${req.baseUrl}${req.path}`,
           entity_name: req.baseUrl.replace("/api/v1/", "") || "general",
-          new_data: req.body && !Buffer.isBuffer(req.body) ? redact(req.body) : null, // never store uploaded audio
+          // never store uploaded audio, and never what was written into a health or counselling record
+          new_data: req.body && !Buffer.isBuffer(req.body) && !isSensitiveWrite(req.originalUrl ?? `${req.baseUrl}${req.path}`, req.body) ? redact(req.body) : null,
           ip_address: ipAddress,
           user_agent: userAgent,
         });

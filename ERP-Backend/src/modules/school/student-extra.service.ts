@@ -2,6 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
+import { HEALTH_LEADERS, HEALTH_ROLES } from "../health/health-rules";
 import { currentYear, getStudent, roster, rosterStudent } from "./student-mgmt.service";
 
 /** Student transfers, behaviour, health, achievements, withdrawals, certificates and reports for one school. */
@@ -27,6 +28,11 @@ export async function campuses(inst: string) {
   return check(await supabaseAdmin.from("campuses").select("id, name").eq("institution_id", inst).order("name")) as { id: string; name: string }[];
 }
 
+const HEALTH_KINDS = ["medical", "incident"];
+/** Health records are for school leaders, the nurse and the counsellor, not for everyone who may see students. */
+export function healthRecordsOnly(kind: string, role: string) {
+  if (HEALTH_KINDS.includes(kind) && !HEALTH_LEADERS.includes(role) && !HEALTH_ROLES.includes(role)) throw new HttpError(403, "Health records are open to the school nurse, counsellor and school leaders only.");
+}
 export async function listRecords(inst: string, kind: string) {
   if (!KINDS[kind]) throw new HttpError(404, "Unknown record type.");
   const [rows, ro] = await Promise.all([
@@ -58,10 +64,11 @@ export async function addRecord(inst: string, body: unknown, actor?: string) {
   return check(await supabaseAdmin.from("stu_records").insert({ institution_id: inst, student_id: i.student_id, kind: i.kind, title: i.title, extra: blank(i.extra), from_label: i.kind.startsWith("transfer") ? from : null, to_label: blank(i.to_label), to_ref: i.to_ref ?? null, record_date: i.record_date ?? new Date().toISOString().slice(0, 10), status: KINDS[i.kind].first, created_by: actor ?? null }).select("id").single());
 }
 
-export async function setRecordStatus(inst: string, id: string, body: unknown) {
+export async function setRecordStatus(inst: string, id: string, body: unknown, role = "") {
   const { status } = z.object({ status: txt(20) }).strict().parse(body);
   const rec = check(await supabaseAdmin.from("stu_records").select("id, student_id, kind, to_ref, status").eq("id", id).eq("institution_id", inst).maybeSingle()) as { student_id: string; kind: string; to_ref: string | null; status: string } | null;
   if (!rec) throw new HttpError(404, "Record not found.");
+  healthRecordsOnly(rec.kind, role);
   if (!KINDS[rec.kind].statuses.includes(status)) throw new HttpError(400, "That status does not apply here.");
   // completing a transfer moves the student
   if (status === "Completed" && rec.status !== "Completed" && rec.to_ref) {
