@@ -38,6 +38,11 @@ subscriptionsRouter.post(
   h(async (req, res) => res.json(await subs.cancelSubscription(id(req), z.object({ reason: z.string().trim().min(3).max(500) }).parse(req.body).reason, await actorName(req))))
 );
 subscriptionsRouter.post("/subscriptions/schools/:id/reinstate", h(async (req, res) => res.json(await subs.reinstateSubscription(id(req), await actorName(req)))));
+subscriptionsRouter.patch(
+  "/subscriptions/schools/:id/trial-end",
+  h(async (req, res) => res.json(await subs.setTrialEnd(id(req), z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a date.") }).parse(req.body).date, await actorName(req))))
+);
+subscriptionsRouter.post("/subscriptions/schools/:id/trial-alert", h(async (req, res) => res.json(await subs.sendTrialAlert(id(req), await actorName(req)))));
 subscriptionsRouter.post(
   "/subscriptions/schools/:id/extend-trial",
   h(async (req, res) => res.json(await subs.extendTrial(id(req), z.object({ days: z.number().int().min(1).max(60) }).parse(req.body).days, await actorName(req))))

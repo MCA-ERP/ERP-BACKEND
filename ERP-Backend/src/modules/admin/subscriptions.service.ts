@@ -10,6 +10,7 @@ import { quoteRenewal, couponProblem, type Cycle, type CouponRow } from "../bill
 import { getSetting, getSettings, updateSettings } from "./settings.service";
 import { changeSchoolPlan, setSchoolStatus } from "./schools.service";
 import { logEvent, statusAction, type Actor } from "./school-mgmt.service";
+import { alertTrial } from "../messaging/messaging.service";
 
 const today = () => new Date().toISOString().slice(0, 10);
 const addDays = (iso: string, n: number) => new Date(new Date(iso + "T00:00:00Z").getTime() + n * 86_400_000).toISOString().slice(0, 10);
@@ -339,6 +340,30 @@ export async function trialOverview() {
   ]);
   const [defaultDays, grace] = await Promise.all([getSetting<number>("general.trial_days", 14), getSetting<number>("billing.grace_days", 15)]);
   return { trials: check(trials), expired: check(expired), settings: { trial_days: defaultDays, grace_days: grace } };
+}
+
+/** Sets the day a school's trial ends, earlier or later. Unlike "extend", the maximum extension does not apply. */
+export async function setTrialEnd(id: string, date: string, actor: Actor) {
+  const s = check(await supabaseAdmin.from("institutions").select("status").eq("id", id).is("deleted_at", null).maybeSingle()) as { status: string } | null;
+  if (!s) throw new HttpError(404, "School not found.");
+  if (s.status !== "Trial") throw new HttpError(409, "Only a school on trial has a trial end date.");
+  if (date < today() || date > addDays(today(), 365)) throw new HttpError(400, "Choose a date from today up to a year ahead.");
+  const sub = check(await supabaseAdmin.from("subscriptions").select("id, trial_ends_on").eq("institution_id", id).eq("is_current", true).maybeSingle()) as { id: string; trial_ends_on: string | null } | null;
+  if (!sub) throw new HttpError(404, "This school has no current subscription.");
+  check(await supabaseAdmin.from("subscriptions").update({ trial_ends_on: date }).eq("id", sub.id).select("id").single());
+  await logEvent(id, "trial_date_set", `Trial end date set to ${date}`, actor, { trial_ends_on: sub.trial_ends_on }, { trial_ends_on: date });
+  return { trial_ends_on: date };
+}
+
+/** The "Send alert" button on a trial school. Sends once a day at most. */
+export async function sendTrialAlert(id: string, actor: Actor) {
+  const s = check(await supabaseAdmin.from("platform_school_overview").select("status, trial_ends_on").eq("id", id).maybeSingle()) as { status: string; trial_ends_on: string | null } | null;
+  if (!s) throw new HttpError(404, "School not found.");
+  if (s.status !== "Trial" || !s.trial_ends_on) throw new HttpError(409, "Only a school on trial can be sent a trial alert.");
+  const date = new Date(`${s.trial_ends_on}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
+  const sent = await alertTrial(id, date, `trial_alert:${id}:${today()}`);
+  if (sent.school + sent.platform > 0) await logEvent(id, "trial_alert_sent", `Trial alert sent (ends ${s.trial_ends_on})`, actor);
+  return sent;
 }
 
 export async function extendTrial(id: string, days: number, actor: Actor) {

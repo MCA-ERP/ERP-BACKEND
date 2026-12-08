@@ -17,6 +17,7 @@ export async function loginController(req: Request, res: Response): Promise<void
   try {
     const deviceToken = typeof req.body.deviceToken === "string" ? req.body.deviceToken : undefined;
     const result = await loginUser({ email: String(email), password: String(password), deviceToken }, { ip: clientIp(req), userAgent: req.headers["user-agent"] ?? null });
+    if ("code_required" in result) res.locals.codeSent = true; // counts towards the sign-in limit
     res.json(result);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Login failed";

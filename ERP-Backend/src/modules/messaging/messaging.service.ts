@@ -238,6 +238,31 @@ export async function notifySchool(key: string, institutionId: string, vars: Rec
   return { queued: ids.length };
 }
 
+/**
+ * A trial-ending alert: to the school's admins (every channel that is set up) and, by email, a note to the
+ * platform's Super Admins. `dedupe` stops the same alert going out twice.
+ */
+export async function alertTrial(institutionId: string, date: string, dedupe: string): Promise<{ school: number; platform: number }> {
+  const school = await notifySchool("trial_ending", institutionId, { date, link: `${appUrl()}/school/billing` }, { relatedType: "reminder", relatedId: institutionId, dedupe });
+  const ids: string[] = [];
+  if (configured("email")) {
+    const [recipients, admins] = await Promise.all([
+      schoolRecipients(institutionId),
+      supabaseAdmin.from("user_profiles").select("email, roles:role_id!inner(name)").eq("roles.name", "SuperAdmin").eq("status", "active").limit(20),
+    ]);
+    for (const a of (check(admins) ?? []) as { email: string }[]) {
+      const id = await enqueue({
+        channel: "email", to: a.email, subject: `Trial ending: ${recipients.school.name}`,
+        body: `${recipients.school.name} (${recipients.school.code}) is on a free trial that ends on ${date}.\n\n${appUrl()}/super-admin/subscriptions/trial`,
+        institutionId, relatedType: "reminder", relatedId: institutionId, dedupeKey: `${dedupe}:platform:${a.email}`,
+      });
+      if (id) ids.push(id);
+    }
+    deliverInBackground(ids);
+  }
+  return { school: school.queued, platform: ids.length };
+}
+
 /** Same as notifySchool but never throws: a notification must not break the action that triggered it. */
 export function notifySchoolSafely(key: string, institutionId: string, vars: Record<string, string>, opts: NotifyOptions = {}): void {
   void notifySchool(key, institutionId, vars, opts).catch((err) => console.error(`Notification '${key}' failed:`, err instanceof Error ? err.message : err));

@@ -84,17 +84,22 @@ export async function loginEmailFor(input: string): Promise<string> {
  * Records every attempt, locks an account after too many wrong passwords, and starts a tracked session.
  */
 export async function loginUser(payload: LoginPayload, ctx: LoginContext = { ip: null, userAgent: null }, opts: { skipCode?: boolean } = {}): Promise<AuthSession | CodeRequired> {
-  if (ctx.ip && (await isIpBlocked(ctx.ip))) throw new HttpError(403, "Sign-ins from this network address are blocked. Contact your administrator if you think this is a mistake.");
-  const email = await loginEmailFor(payload.email);
+  // Each database call is a wait, so calls that do not depend on each other run together.
+  // Nothing is decided until the blocked-address check has answered.
+  const find = async () => {
+    const email = await loginEmailFor(payload.email);
+    const profile = (await supabaseAdmin
+      .from("user_profiles")
+      .select("id, status, institution_id, failed_login_count, locked_until, role_id, campus_id, first_name, last_name, phone, otp_enabled, roles:role_id(name, display_name)")
+      .eq("email", email)
+      .maybeSingle()).data as
+      | { id: string; status: string | null; institution_id: string | null; failed_login_count: number; locked_until: string | null; role_id: string; campus_id: string | null; first_name: string; last_name: string; phone: string | null; otp_enabled: boolean; roles: { name?: string; display_name?: string } | null }
+      | null;
+    return { email, profile };
+  };
+  const [blockedAddress, { email, profile }] = await Promise.all([ctx.ip ? isIpBlocked(ctx.ip) : false, find()]);
+  if (blockedAddress) throw new HttpError(403, "Sign-ins from this network address are blocked. Contact your administrator if you think this is a mistake.");
   const { password } = payload;
-
-  const profile = (await supabaseAdmin
-    .from("user_profiles")
-    .select("id, status, institution_id, failed_login_count, locked_until, role_id, campus_id, first_name, last_name, phone, otp_enabled, roles:role_id(name, display_name)")
-    .eq("email", email)
-    .maybeSingle()).data as
-    | { id: string; status: string | null; institution_id: string | null; failed_login_count: number; locked_until: string | null; role_id: string; campus_id: string | null; first_name: string; last_name: string; phone: string | null; otp_enabled: boolean; roles: { name?: string; display_name?: string } | null }
-    | null;
 
   if (profile?.locked_until && new Date(profile.locked_until).getTime() > Date.now()) {
     await logEvent(email, false, "locked", ctx, profile);
@@ -128,17 +133,14 @@ export async function loginUser(payload: LoginPayload, ctx: LoginContext = { ip:
     throw new HttpError(403, message);
   };
 
+  const school = profile?.institution_id && roleData.name !== "SuperAdmin" ? profile.institution_id : null;
+  const [maintenance, ent] = await Promise.all([school ? maintenanceState() : null, school ? getEntitlements(school) : null]);
+
   // planned work: school users cannot sign in, the platform team can
-  if (profile?.institution_id && roleData.name !== "SuperAdmin") {
-    const m = await maintenanceState();
-    if (m.active) throw new HttpError(503, m.message);
-  }
+  if (maintenance?.active) throw new HttpError(503, maintenance.message);
 
   if (profile && profile.status && profile.status !== "active") return blocked("suspended", "This account is turned off. Contact your administrator.");
-  if (profile?.institution_id && roleData.name !== "SuperAdmin") {
-    const ent = await getEntitlements(profile.institution_id);
-    if (["Pending", "Suspended", "Inactive"].includes(ent.status)) return blocked("school_inactive", `This school is ${ent.status.toLowerCase()}. Contact My Class Assist support.`);
-  }
+  if (ent && ["Pending", "Suspended", "Inactive"].includes(ent.status)) return blocked("school_inactive", `This school is ${ent.status.toLowerCase()}. Contact My Class Assist support.`);
 
   // second step: platform staff (when required) and anyone who turned it on enter a code sent to their phone
   if (profile && !opts.skipCode && (await codeRequiredFor(profile, roleData.name)) && (process.env.OTP_REQUIRED_ALL === "true" && process.env.NODE_ENV !== "production" ? true : !(await deviceTrusted(profile.id, payload.deviceToken)))) {
@@ -147,15 +149,18 @@ export async function loginUser(payload: LoginPayload, ctx: LoginContext = { ip:
     return startChallenge(email, profile, ctx);
   }
 
-  if (profile) {
-    await supabaseAdmin.from("user_profiles").update({ failed_login_count: 0, locked_until: null, last_login_at: new Date().toISOString() }).eq("id", profile.id);
+  const startSession = async () => {
     const sid = sessionIdOf(data.session.access_token);
-    if (sid) {
-      await recordSession(sid, profile.id, ctx.ip, ctx.userAgent);
-      if (!profile.institution_id && (await getSetting<boolean>("security.single_session_staff", false))) await endOtherSessions(profile.id, sid);
-    }
-  }
-  await logEvent(email, true, "ok", ctx, profile);
+    if (!profile || !sid) return;
+    await recordSession(sid, profile.id, ctx.ip, ctx.userAgent);
+    if (!profile.institution_id && (await getSetting<boolean>("security.single_session_staff", false))) await endOtherSessions(profile.id, sid);
+  };
+  // all are finished before the session is handed out
+  await Promise.all([
+    profile ? supabaseAdmin.from("user_profiles").update({ failed_login_count: 0, locked_until: null, last_login_at: new Date().toISOString() }).eq("id", profile.id) : null,
+    startSession(),
+    logEvent(email, true, "ok", ctx, profile),
+  ]);
 
   return {
     token: data.session.access_token,

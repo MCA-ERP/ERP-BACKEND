@@ -99,8 +99,14 @@ export const apiLimiter: RequestHandler[] = [
   limiter("anonymous", 60_000, ANON_LIMIT, SLOW_DOWN, { skip: (req) => signedInAs(req) !== null }),
   limiter("user", 60_000, USER_LIMIT, SLOW_DOWN, { skip: (req) => signedInAs(req) === null, keyGenerator: (req) => signedInAs(req)! }),
 ];
-/** Password login attempts. */
-export const loginLimiter = limiter("login", 15 * 60_000, 30, "Too many sign-in attempts. Try again in a few minutes.");
+/**
+ * Failed sign-in attempts from one address. A whole school can share an address, so signing in correctly does not use up
+ * the allowance. A request that sent a one-time code still counts, so codes cannot be asked for without limit.
+ */
+export const loginLimiter = limiter("login", 15 * 60_000, 30, "Too many sign-in attempts. Try again in a few minutes.", {
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (_req, res) => res.statusCode < 400 && !res.locals.codeSent,
+});
 /** Unauthenticated, enumerable endpoints (school code lookup, public CMS). */
 export const publicLimiter = limiter("public", 60_000, 60, "Too many requests. Please slow down.");
 /** A school asking to join from the public website. */

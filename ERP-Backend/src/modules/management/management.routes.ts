@@ -1,3 +1,4 @@
+import { plans } from "./plans.service";
 import express, { Router, Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import { authGuard } from "../../middleware/authGuard";
@@ -63,6 +64,7 @@ managementRouter.get("/overview", see([HOME], ({ group, req }) => v.overview(gro
 managementRouter.get("/comparison", see([HOME, "reports/reports"], ({ group }) => v.comparison(group)));
 managementRouter.get("/calendar", see(["dashboard/school-calendar"], ({ group, req }) => v.calendar(group, text(req.query.from), text(req.query.to))));
 
+managementRouter.get("/plans", see([OVERVIEW], ({ group }) => plans(group)));
 managementRouter.get("/group", see([OVERVIEW, DRILL], ({ group }) => v.groupView(group)));
 managementRouter.get("/compare", see([DRILL], ({ group }) => v.compare(group)));
 managementRouter.get("/drill", see([DRILL, OVERVIEW], ({ group, req }) => v.drill(group, req.query.school)));

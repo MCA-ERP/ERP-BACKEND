@@ -2,6 +2,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
+import { privateLink } from "../../lib/private-files";
 
 /** Student management for one school: profiles, parents, documents, ID cards, class placement and promotion. */
 const one = <T>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
@@ -167,7 +168,11 @@ export async function generateCards(inst: string, ids: string[] | "all") {
 export async function cardData(inst: string, id: string) {
   const [s, st, g] = await Promise.all([getStudent(inst, id), idSettings(inst), supabaseAdmin.from("student_guardians").select("relation, guardians:guardian_id(phone)").eq("student_id", id)]);
   const phones = ((g.data ?? []) as unknown as { relation: string; guardians: { phone: string } | { phone: string }[] | null }[]).map((x) => ({ relation: x.relation, phone: one(x.guardians)?.phone ?? "" }));
-  return { settings: st, student: { name: `${s.personal.first_name} ${s.personal.last_name}`.trim(), registration_no: s.registration_no, class_label: s.academic.class_label, blood_group: s.personal.blood_group, parent_phone: (phones.find((p) => p.relation === "Father") ?? phones[0])?.phone ?? "", address: s.contact.address } };
+  const photo = check(await supabaseAdmin.from("stu_documents").select("id").eq("institution_id", inst).eq("student_id", id).eq("doc_type", "Photos").eq("file_name", "ID photo.jpg").limit(1)) as unknown[];
+  const photo_url = photo.length ? await privateLink("student-photos", `${inst}/${id}.jpg`).then((l) => l.url, () => "") : "";
+  const bus = (check(await supabaseAdmin.from("tr_allocations").select("tr_routes:route_id(name)").eq("institution_id", inst).eq("student_id", id).limit(1)) ?? []) as unknown as { tr_routes: { name: string } | { name: string }[] | null }[];
+  const card = (check(await supabaseAdmin.from("student_cards").select("qr_code").eq("institution_id", inst).eq("student_id", id).limit(1)) ?? []) as { qr_code: string }[];
+  return { settings: st, student: { qr_code: card[0]?.qr_code || s.registration_no.replace(/[^A-Za-z0-9]+/g, "-").toUpperCase(), bus_route: one(bus[0]?.tr_routes)?.name ?? "", photo_url, name: `${s.personal.first_name} ${s.personal.last_name}`.trim(), registration_no: s.registration_no, class_label: s.academic.class_label, blood_group: s.personal.blood_group, parent_phone: (phones.find((p) => p.relation === "Father") ?? phones[0])?.phone ?? "", address: s.contact.address } };
 }
 
 // ═════════════ class placement ═════════════

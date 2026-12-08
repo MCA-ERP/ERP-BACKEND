@@ -121,19 +121,18 @@ export async function authGuard(req: Request, res: Response, next: NextFunction)
       return;
     }
 
+    const authUserId = verified.user.id;
+    const email = (verified.user.email || "").toLowerCase();
+
+    // the session and the profile do not depend on each other, so they are read together
     const sid = sessionIdOf(token);
-    if (sid) {
-      const state = await checkSession(sid);
+    const [state, profile] = await Promise.all([sid ? checkSession(sid) : null, loadProfile(authUserId)]);
+    if (state) {
       if (state === "revoked" || state === "idle") {
         res.status(401).json({ error: state === "revoked" ? "This session was ended. Please sign in again." : "You were signed out after being idle. Please sign in again.", code: "SESSION_ENDED" });
         return;
       }
     }
-
-    const authUserId = verified.user.id;
-    const email = (verified.user.email || "").toLowerCase();
-
-    const profile = await loadProfile(authUserId);
 
     if (!profile) {
       // the first administrator: only an email address that has been confirmed counts

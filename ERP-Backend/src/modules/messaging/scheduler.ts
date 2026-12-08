@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "../../../db/client";
-import { appUrl, notifySchool } from "./messaging.service";
+import { alertTrial, appUrl, notifySchool } from "./messaging.service";
 import { sendDueAnnouncements } from "../admin/communication.service";
 import { runLifecycle } from "../admin/subscriptions.service";
 import { runEscalations } from "../admin/support-mgmt.service";
@@ -26,8 +26,8 @@ export async function runReminders(): Promise<ReminderResult> {
   // trial ends in 3 days or tomorrow
   const trials = (await supabaseAdmin.from("platform_school_overview").select("id, name, trial_ends_on").eq("status", "Trial").in("trial_ends_on", [day(3), day(1)])).data ?? [];
   for (const s of trials as { id: string; trial_ends_on: string }[]) {
-    const r = await notifySchool("trial_ending", s.id, { date: fmt(s.trial_ends_on), link: `${appUrl()}/school/billing` }, { relatedType: "reminder", relatedId: s.id, dedupe: `trial_ending:${s.id}:${s.trial_ends_on}:${day() === s.trial_ends_on ? "d0" : s.trial_ends_on > day(2) ? "d3" : "d1"}` });
-    result.trialEnding += r.queued;
+    const r = await alertTrial(s.id, fmt(s.trial_ends_on), `trial_ending:${s.id}:${s.trial_ends_on}:${day() === s.trial_ends_on ? "d0" : s.trial_ends_on > day(2) ? "d3" : "d1"}`);
+    result.trialEnding += r.school + r.platform;
   }
 
   // subscription renews in 7 days
