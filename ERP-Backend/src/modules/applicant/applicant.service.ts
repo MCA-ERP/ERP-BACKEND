@@ -8,6 +8,7 @@ import { DEFAULT_LETTER, meritList, programmeFor, programmes, seatMatrix, type P
 import { admissionYear, eligibility } from "../admissions/admissions.service";
 import { submitApplication } from "../admissions/admissions-selection.service";
 import { createOrder, razorpayConfigured, verifyCheckoutSignature } from "../../lib/razorpay";
+import { checkUploadLimits } from "../../lib/private-files";
 
 /**
  * The Applicant portal (families). It reads and writes the same adm_* rows as the Admissions portal and the School Admin
@@ -352,6 +353,7 @@ export async function uploadDocument(inst: string, profile: string, appId: strin
   if (data.length > MAX_FILE) throw new HttpError(413, "The file is larger than 5 MB.");
   const sig = SIGS.find((s) => s.mime === mime);
   if (!sig || !sig.ok(data)) throw new HttpError(415, "Upload a PDF, JPG or PNG file.");
+  await checkUploadLimits(sig.ext, data.length);
   await ensureBucket();
   const path = `${inst}/${a.id}/${randomUUID()}.${sig.ext}`;
   const up = await supabaseAdmin.storage.from(BUCKET).upload(path, data, { contentType: sig.mime, upsert: false });

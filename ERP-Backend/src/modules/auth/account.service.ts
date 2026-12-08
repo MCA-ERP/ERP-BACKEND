@@ -5,7 +5,8 @@ import { checkPassword } from "../../lib/password-policy";
 import { normalizePhone } from "../../lib/sms";
 import { endSessions, sessionIdOf } from "../../lib/sessions";
 import { getSetting } from "../admin/settings.service";
-import { deliveryAvailable } from "./otp";
+import { codeMethod, deliveryAvailable, platformRequiresCode } from "./otp";
+import { notePasswordChanged } from "../../lib/password-expiry";
 
 interface Me { profileId?: string; email: string; role: string }
 
@@ -20,12 +21,8 @@ function bootstrapList(): string[] {
 }
 
 /** Everything the account page shows. */
-/** Whether the platform makes this person enter a sign-in code: platform staff, and school administrators when that is switched on. */
-async function twoFactorRequired(p: { institution_id: string | null; roles: { name: string } | null }): Promise<boolean> {
-  if (!p.institution_id) return getSetting<boolean>("security.require_2fa_staff", false);
-  if (p.roles?.name === "InstitutionAdmin") return getSetting<boolean>("security.require_2fa_school_admins", false);
-  return false;
-}
+/** Whether the platform makes this person enter a sign-in code. */
+const twoFactorRequired = (p: { institution_id: string | null; roles: { name: string } | null }) => platformRequiresCode(p.institution_id, p.roles?.name);
 
 export async function getAccount(me: Me) {
   const d = await deliveryAvailable();
@@ -33,7 +30,7 @@ export async function getAccount(me: Me) {
     return { has_profile: false, can_create_profile: bootstrapList().includes(me.email.toLowerCase()), email: me.email, role: me.role };
   }
   const p = (await profileRow(me.profileId))!;
-  const required = await twoFactorRequired(p);
+  const [required, method] = await Promise.all([twoFactorRequired(p), codeMethod()]);
   return {
     has_profile: true,
     profile: { id: p.id, email: p.email, first_name: p.first_name, last_name: p.last_name, phone: p.phone, role: p.roles?.display_name ?? me.role, created_at: p.created_at, last_login_at: p.last_login_at },
@@ -43,7 +40,7 @@ export async function getAccount(me: Me) {
       required_by_platform: required,
       sms_ready: d.sms,
       email_ready: d.email,
-      sent_by: d.sms && p.phone && normalizePhone(p.phone) ? "sms" : d.email ? "email" : process.env.NODE_ENV !== "production" ? "console" : "none",
+      sent_by: method !== "email" && d.sms && p.phone && normalizePhone(p.phone) ? "sms" : method !== "sms" && d.email ? "email" : process.env.NODE_ENV !== "production" ? "console" : "none",
     },
   };
 }
@@ -92,6 +89,7 @@ export async function changePassword(me: Me, accessToken: string, input: { curre
 
   const { error } = await supabaseAdmin.auth.admin.updateUserById(authId, { password: input.new_password });
   if (error) throw new HttpError(400, error.message);
+  await notePasswordChanged(authId);
   if (me.profileId) {
     await supabaseAdmin.from("user_profiles").update({ must_change_password: false }).eq("id", me.profileId);
     // every other place they were signed in ends; this one stays

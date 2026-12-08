@@ -3,7 +3,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { privateLink } from "../../lib/private-files";
+import { checkUploadLimits, privateLink } from "../../lib/private-files";
 import { visitorAction, visitors } from "../school/campus.service";
 import { staffList } from "../school/attendance2.service";
 import { gateNow, gateToday, soft } from "../school/gate-shared";
@@ -185,6 +185,7 @@ async function ownVisitor(inst: string, id: string) {
 }
 export async function savePhoto(inst: string, id: string, mime: string, data: Buffer) {
   const sig = checkPhoto(mime, data);
+  await checkUploadLimits(sig.ext, data.length);
   const v = await ownVisitor(inst, id);
   if (v.status !== "Checked in") throw new HttpError(409, "A photo is taken while the visitor is at the gate.");
   const made = await supabaseAdmin.storage.createBucket(BUCKET, { public: false, fileSizeLimit: MAX_PHOTO });

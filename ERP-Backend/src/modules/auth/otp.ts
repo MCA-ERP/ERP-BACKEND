@@ -37,6 +37,17 @@ export function maskEmail(email: string): string {
   return `${u.slice(0, 1)}•••@${d}`;
 }
 
+/** Who the platform itself asks for a code (anyone can also turn it on for themselves). */
+export async function platformRequiresCode(institutionId: string | null, roleName?: string): Promise<boolean> {
+  if (!institutionId) return getSetting<boolean>("security.require_2fa_staff", false);
+  if (roleName === "InstitutionAdmin") return getSetting<boolean>("security.require_2fa_school_admins", false);
+  if (roleName === "Principal" || roleName === "Accountant") return getSetting<boolean>("security.require_2fa_principals", false);
+  return false;
+}
+
+/** "app_or_sms" (the stored name) means SMS first, then email. */
+export const codeMethod = () => getSetting<"app_or_sms" | "sms" | "email">("security.mfa_methods", "app_or_sms");
+
 export interface Delivery { channel: "sms" | "email" | "console"; sent_to: string }
 
 /** Whether a code could be delivered at all right now (used before the setting is switched on). */
@@ -53,18 +64,18 @@ export async function deliveryAvailable(): Promise<{ ok: boolean; sms: boolean; 
  */
 export async function deliverCode(profile: { email: string; first_name: string; phone: string | null }, code: string): Promise<Delivery> {
   const platform = await getSetting<string>("general.platform_name", "My Class Assist");
-  const { sms } = await deliveryAvailable();
+  const [{ sms }, method] = await Promise.all([deliveryAvailable(), codeMethod()]);
 
-  if (sms && profile.phone && normalizePhone(profile.phone)) {
+  if (method !== "email" && sms && profile.phone && normalizePhone(profile.phone)) {
     const tpl = (await supabaseAdmin.from("message_templates").select("provider_template_id").eq("key", "login_otp").eq("channel", "sms").single()).data as { provider_template_id: string };
     try {
       await sendSms({ to: profile.phone, templateId: tpl.provider_template_id, variables: { platform_name: platform, otp: code } });
       return { channel: "sms", sent_to: maskPhone(profile.phone) };
     } catch (err) {
-      console.error("Sign-in code SMS failed, trying email:", err instanceof Error ? err.message : err);
+      console.error("Sign-in code SMS failed:", err instanceof Error ? err.message : err);
     }
   }
-  if (emailConfigured()) {
+  if (method !== "sms" && emailConfigured()) {
     await sendEmail({
       to: profile.email,
       subject: `${code} is your ${platform} sign-in code`,
@@ -76,5 +87,6 @@ export async function deliverCode(profile: { email: string; first_name: string; 
     console.warn(`[DEV ONLY] Sign-in code for ${profile.email}: ${code}`);
     return { channel: "console", sent_to: "the backend console (development only)" };
   }
+  if (method === "sms") throw new HttpError(503, "Sign-in codes go by SMS only and one could not be sent to you. Ask your administrator to check your mobile number.");
   throw new HttpError(503, "Sign-in codes cannot be sent right now. Ask the platform team to set up SMS or email.");
 }

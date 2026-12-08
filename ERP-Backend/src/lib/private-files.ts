@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { supabaseAdmin } from "../../db/client";
 import { HttpError } from "./http-error";
+import { getSetting } from "../modules/admin/settings.service";
 
 /**
  * Small private documents (homework, health records). The type is checked against the file's own first bytes, not what
@@ -22,9 +23,27 @@ export function checkPrivateFile(mime: string, data: Buffer) {
   if (!sig || !sig.ok(data)) throw new HttpError(415, "Upload a PDF, JPG or PNG file.");
   return sig;
 }
+const TYPE_NAMES = { pdf: /\b(pdf)\b/i, jpg: /\b(jpe?g)\b/i, png: /\b(png)\b/i } as const;
+
+/**
+ * The platform team's own limits (Settings, Upload limits). They can only tighten what an upload already accepts:
+ * the size caps and the check of the file's first bytes still apply.
+ */
+export async function checkUploadLimits(ext: string, bytes: number): Promise<void> {
+  const image = ext !== "pdf";
+  const [mb, listed] = await Promise.all([
+    getSetting<number>(image ? "files.max_image_mb" : "files.max_document_mb", 5),
+    getSetting<string>("files.allowed_types", "PDF, JPG, PNG"),
+  ]);
+  if (bytes > mb * 1024 * 1024) throw new HttpError(413, `${image ? "Images" : "Documents"} can be up to ${mb} MB.`);
+  const name = TYPE_NAMES[ext as keyof typeof TYPE_NAMES];
+  if (name && !name.test(listed)) throw new HttpError(415, `${ext.toUpperCase()} files are not accepted right now.`);
+}
+
 /** Stores the file under the school's own folder and returns its path. */
 export async function storePrivateFile(bucket: string, folder: string, mime: string, data: Buffer): Promise<string> {
   const sig = checkPrivateFile(mime, data);
+  await checkUploadLimits(sig.ext, data.length);
   const made = await supabaseAdmin.storage.createBucket(bucket, { public: false, fileSizeLimit: MAX_PRIVATE_FILE });
   if (made.error && !/already exists|duplicate/i.test(made.error.message)) throw new HttpError(503, "File storage is not available right now. Please try again later.");
   const path = `${folder}/${randomUUID()}.${sig.ext}`;

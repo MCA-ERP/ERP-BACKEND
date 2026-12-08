@@ -10,6 +10,7 @@ import { moveStock, ready130, ready131 } from "../school/inv-shared";
 import { parentCollect } from "../school/store-money";
 import { one } from "../teacher/teacher.service";
 import { childOf, family, today, type Child } from "./parent-core";
+import { checkUploadLimits } from "../../lib/private-files";
 
 /**
  * The Parent portal's subjects, attendance comparison, live arrivals, fee structure, school store and concession pages.
@@ -244,6 +245,7 @@ export async function attachDocument(inst: string, me: string, id: string, fileN
   if (data.length > MAX_DOC) throw new HttpError(413, "The file is larger than 5 MB.");
   const sig = SIGS.find((s) => s.mime === mime);
   if (!sig || !sig.ok(data)) throw new HttpError(415, "Upload a PDF, JPG or PNG file.");
+  await checkUploadLimits(sig.ext, data.length);
   const probe = await supabaseAdmin.from("fee_concessions").select("attachment_path").eq("id", row.id).maybeSingle();
   if (notThere(probe.error)) throw new HttpError(503, "Documents can't be attached yet. Please hand it to the school office.");
   const old = (check(probe) as { attachment_path: string | null } | null)?.attachment_path;

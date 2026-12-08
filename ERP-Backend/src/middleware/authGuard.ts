@@ -6,7 +6,8 @@ import { authCacheMs, verifyAccessToken, type Verification } from "../lib/token-
 import { getRolePermissions, getRoleModuleLimit } from "../lib/permissions";
 import { getEntitlements } from "../lib/entitlements";
 import { checkSession, sessionIdOf } from "../lib/sessions";
-import { maintenanceState } from "../lib/maintenance";
+import { maintenanceState, parentMayContinue } from "../lib/maintenance";
+import { getSetting } from "../modules/admin/settings.service";
 import { GROUP_ROLE, groupMayCall } from "../lib/group-role";
 
 export interface AuthenticatedUser {
@@ -173,8 +174,11 @@ export async function authGuard(req: Request, res: Response, next: NextFunction)
     if ((profile.institution_id || group) && roleData.name !== "SuperAdmin") {
       const m = await maintenanceState();
       if (m.active) {
-        res.status(503).json({ error: m.message, code: "MAINTENANCE", ends_at: m.ends_at });
-        return;
+        const readOnly = roleData.name === "Parent" && (await getSetting<boolean>("maintenance.parent_read_only", false));
+        if (!parentMayContinue(readOnly, roleData.name, req.method, req.originalUrl.split("?")[0])) {
+          res.status(503).json({ error: readOnly ? `You can look but not change anything during maintenance. ${m.message}` : m.message, code: "MAINTENANCE", ends_at: m.ends_at });
+          return;
+        }
       }
     }
 

@@ -9,6 +9,7 @@ import { one } from "../teacher/teacher.service";
 import { childOf, family, forFamily, today, type Child, type Family } from "./parent-core";
 import { teachersOf } from "./parent-school.service";
 import { CATEGORIES, dueAt, need133, ready133 } from "../hostel/hostel-rules";
+import { checkUploadLimits } from "../../lib/private-files";
 
 /**
  * The Parent portal's canteen wallet, requests to school offices, chat, surveys, event replies and notification choices.
@@ -216,6 +217,7 @@ export async function attachPrescription(inst: string, me: string, id: string, f
   if (data.length > MAX_DOC) throw new HttpError(413, "The file is larger than 5 MB.");
   const sig = SIGS.find((s) => s.mime === mime);
   if (!sig || !sig.ok(data)) throw new HttpError(415, "Upload a PDF, JPG or PNG file.");
+  await checkUploadLimits(sig.ext, data.length);
   const probe = await supabaseAdmin.from("parent_requests").select("attachment_path").eq("id", row.id).maybeSingle();
   if (notThere(probe.error)) throw new HttpError(503, "Documents can't be attached yet. Please hand it to the school nurse.");
   const made = await supabaseAdmin.storage.createBucket(PRESCRIPTION_BUCKET, { public: false, fileSizeLimit: MAX_DOC });
