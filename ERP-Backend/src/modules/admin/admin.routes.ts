@@ -1,3 +1,4 @@
+import { HttpError } from "../../lib/http-error";
 import express, { Router, Request, Response, NextFunction } from "express";
 import { z, ZodError } from "zod";
 import { authGuard } from "../../middleware/authGuard";
@@ -75,6 +76,13 @@ const schoolCreate = schoolBase.extend({
   code: z.string().trim().min(2).max(50).regex(/^[A-Za-z0-9_-]+$/, "Code may contain letters, digits, - and _").optional().or(z.literal("").transform(() => undefined)),
   plan_code: z.string().trim().min(1).optional(),
   status: z.enum(["Pending", "Trial", "Active"]).optional(),
+  trial_days: z.number().int().min(1).max(365).optional(),
+  custom_plan: z.object({
+    name: z.string().trim().min(2, "Name the custom plan.").max(100),
+    price_per_student_paise: z.number().int().min(0).max(10_000_000),
+    student_limit: z.number().int().min(1).nullable(),
+    module_codes: z.array(z.string().trim().min(1)).max(100),
+  }).strict().optional(),
   admin: z
     .object({
       first_name: z.string().trim().min(1, "Administrator first name is required.").max(100),
@@ -156,7 +164,10 @@ adminRouter.get("/schools", h(async (req, res) => res.json(await schools.listSch
 adminRouter.post(
   "/schools",
   h(async (req, res) => {
-    const created = await schools.createSchool(schoolCreate.parse(req.body), req.user?.profileId);
+    const input = schoolCreate.parse(req.body);
+    // making a plan is a Subscription Management change, not just a school registration
+    if (input.custom_plan && req.user?.role !== "SuperAdmin" && !req.user?.permissions.includes("platform.subscriptions.create")) throw new HttpError(403, "You need permission to create plans to make a custom plan.");
+    const created = await schools.createSchool(input, req.user?.profileId);
     await mgmt.logEvent(created.school.id, "created", "School registered (" + created.school.status + ")", await actorName(req));
     res.status(201).json(created);
   })

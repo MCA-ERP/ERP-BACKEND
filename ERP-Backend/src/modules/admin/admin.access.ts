@@ -68,7 +68,7 @@ export function requiredPermission(method: string, path: string): string | null 
   if (parts[0] === "support" && act === "create" && (parts[1] === "assign" || parts[1] === "reassign")) act = "edit";
   if (parts[0] === "role-config" && act === "create" && ["assign", "reassign", "restore"].some((w) => parts.includes(w))) act = "edit";
   if (parts[0] === "login-activity" && act === "create") act = "edit";
-  if (parts[0] === "subscriptions" && act === "create" && ["cancel", "reinstate", "extend-trial", "change-plan", "decide"].some((w) => parts.includes(w))) act = "edit";
+  if (parts[0] === "subscriptions" && act === "create" && ["cancel", "reinstate", "extend-trial", "trial-alert", "change-plan", "decide"].some((w) => parts.includes(w))) act = "edit";
   if (parts[0] === "applications" && act === "create" && (parts[2] === "convert" || parts[2] === "reject")) act = "edit";
   if (parts[0] === "settings" && act === "create") act = "edit";
   if (parts[0] === "integrations" && act === "create" && ["revoke", "test", "rotate-secret", "redeliver"].some((w) => parts.includes(w))) act = "edit";

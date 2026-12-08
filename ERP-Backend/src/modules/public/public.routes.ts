@@ -7,6 +7,7 @@ import { PUBLIC_TYPES, listPublished, sitemapFor } from "../admin/cms.service";
 import { getSetting, getSettings } from "../admin/settings.service";
 import { applicationSchema, createApplication } from "../admin/school-mgmt.service";
 import { applicationLimiter } from "../../middleware/security";
+import { publicSite } from "../school/website.service";
 
 /** Unauthenticated, read-only data for the public marketing website. Only published content is exposed. */
 export const publicRouter = Router();
@@ -43,6 +44,16 @@ publicRouter.get("/t/:id.gif", async (req, res) => {
     } catch { /* never fail an image */ }
   }
   res.set({ "Content-Type": "image/gif", "Cache-Control": "no-store, max-age=0" }).send(PIXEL);
+});
+
+// a school's own website, as published by that school
+publicRouter.get("/school-site/:slug", async (req, res) => {
+  try {
+    res.set("Cache-Control", "public, max-age=60");
+    res.json(await publicSite(String(req.params.slug)));
+  } catch (err) {
+    sendError(res, err, "Failed to load the website");
+  }
 });
 
 publicRouter.get("/branding", async (_req, res) => {

@@ -1,3 +1,4 @@
+import * as ip from "./id-photo.service";
 import { moduleGate } from "../../lib/portal-modules";
 import express, { Router, Request, Response, NextFunction } from "express";
 import { z } from "zod";
@@ -66,6 +67,7 @@ import * as leaveSvc from "./leave.service";
 import { schoolChat } from "./school-assist";
 import { transcribe as transcribeAudio } from "../admin/assist.service";
 import * as profileSvc from "./profile.service";
+import * as siteSvc from "./website.service";
 import * as support from "../admin/support.service";
 import { listSchoolAnnouncements, markAnnouncementRead } from "../admin/communication.service";
 import { actorName } from "../../lib/actor";
@@ -200,6 +202,10 @@ schoolRouter.get(stu + "/id/settings", view, h((_req, _res, inst) => sm2.idSetti
 schoolRouter.put(stu + "/id/settings", staffDesk, h((req, _res, inst) => sm2.saveIdSettings(inst, req.body)));
 schoolRouter.get(stu + "/id/cards", view, h(async (_req, _res, inst) => ({ items: await sm2.idCards(inst) })));
 schoolRouter.post(stu + "/id/generate", staffDesk, h((req, _res, inst) => sm2.generateCards(inst, req.body?.all === true ? "all" : z.array(z.string().uuid()).max(500).parse(req.body?.ids ?? []))));
+// ID photos: the school office here; class teachers upload through the Teacher portal, for their own class only
+const photoDesk = requireRoles("InstitutionAdmin", "Principal", "VicePrincipal", "Registrar", "AdmissionsHead");
+schoolRouter.post(stu + "/:id/photo", photoDesk, express.raw({ type: "image/jpeg", limit: ip.MAX_ID_PHOTO }), h((req, _res, inst) => ip.saveIdPhoto(inst, uuid(req), Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), "Verified")));
+schoolRouter.get(stu + "/id/print", view, h((req, _res, inst) => ip.printData(inst, z.array(z.string().uuid()).max(ip.MAX_PRINT).parse(String(req.query.ids ?? "").split(",").filter(Boolean)))));
 schoolRouter.get(stu + "/promotion", view, h((_req, _res, inst) => sm2.promotionList(inst)));
 schoolRouter.post(stu + "/promotion", staffDesk, h((req, _res, inst) => sm2.promote(inst, req.body, req.user?.profileId)));
 schoolRouter.get(stu + "/campuses", view, h(async (_req, _res, inst) => ({ items: await sx.campuses(inst) })));
@@ -552,6 +558,7 @@ schoolRouter.post(fee + "/advances", finDesk, h(async (req, res, inst) => { res.
 schoolRouter.patch(fee + "/advances/:id", finDesk, h((req, _res, inst) => fe4.settleAdvance(inst, uuid(req), req.body)));
 schoolRouter.get(fee + "/claim-rules", finDesk, h((_req, _res, inst) => fe4.claimRules(inst)));
 schoolRouter.get("/hr/directory", hrDesk, h((_req, _res, inst) => hr.directory(inst)));
+schoolRouter.post("/hr/staff/:id/state", hrDesk, notSenior(byParam), h(async (req, _res, inst) => hr.setStaffState(inst, uuid(req), req.body, await actorName(req), req.user?.role)));
 schoolRouter.patch("/hr/staff/:id", hrDesk, notSenior(byParam), h((req, _res, inst) => hr.updateStaff(inst, uuid(req), req.body)));
 schoolRouter.get("/hr/flow", hrDesk, h((_req, _res, inst) => hr2.flow(inst)));
 schoolRouter.get("/hr/departments", hrDesk, h((_req, _res, inst) => hr2.departments(inst)));
@@ -966,6 +973,12 @@ schoolRouter.get("/export/data/:key", adminOnly, h((req, _res, inst) => cus.expo
 schoolRouter.get("/profile", adminOnly, h((req, _res, inst) => cus.profile(inst)));
 schoolRouter.put("/profile/logo", adminOnly, h((req, _res, inst) => cus.saveLogo(inst, req.body)));
 schoolRouter.put("/profile/:part", adminOnly, h((req, _res, inst) => cus.saveProfile(inst, String(req.params.part), req.body)));
+// the school's own public website: the office looks, the School Admin or Principal changes and publishes
+const siteEditor = requireRoles("InstitutionAdmin", "Principal");
+schoolRouter.get("/website", adminOnly, h((_req, _res, inst) => siteSvc.get(inst)));
+schoolRouter.put("/website", siteEditor, h((req, _res, inst) => siteSvc.save(inst, req.body, req.user?.profileId)));
+schoolRouter.post("/website/publish", siteEditor, h((_req, _res, inst) => siteSvc.publish(inst)));
+schoolRouter.post("/website/unpublish", siteEditor, h((_req, _res, inst) => siteSvc.unpublish(inst)));
 schoolRouter.get("/settings-board", adminOnly, h((req, _res, inst) => stg.board(inst)));
 schoolRouter.put("/settings-board", adminOnly, h((req, _res, inst) => stg.saveBoard(inst, req.body)));
 schoolRouter.get("/settings-campuses", adminOnly, h((req, _res, inst) => stg.campuses(inst)));

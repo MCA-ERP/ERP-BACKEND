@@ -6,6 +6,8 @@ import { requireModule, requireRoles } from "../../middleware/rbacGuard";
 import { requireInstitutionId } from "../../lib/tenant";
 import { HttpError, sendError } from "../../lib/http-error";
 import * as t from "./teacher.service";
+import * as idc from "./teacher-idcards.service";
+import { MAX_ID_PHOTO } from "../school/id-photo.service";
 import * as m from "./teacher-me.service";
 import * as cl from "./teacher-classes.service";
 import * as at from "./teacher-attendance.service";
@@ -61,6 +63,13 @@ const classesGate = any("student_information", "academics");
 // ── dashboard ──
 // role categories (Staff Management > Roles & Permissions) can only narrow what this portal allows
 teacherRouter.use(categoryGate("teacher"));
+
+// ── ID cards (the class teacher's own class) ──
+const ids = (v: unknown) => z.array(z.string().uuid()).max(100).parse(v);
+teacherRouter.get("/id-cards", classesGate, h(({ inst, me }) => idc.list(inst, me)));
+teacherRouter.get("/id-cards/print", classesGate, h(({ inst, me, req }) => idc.print(inst, me, ids(String(req.query.ids ?? "").split(",").filter(Boolean)))));
+teacherRouter.post("/id-cards/generate", classesGate, h(({ inst, me, req }) => idc.generate(inst, me, ids(req.body?.ids ?? []))));
+teacherRouter.post("/id-cards/:id/photo", classesGate, express.raw({ type: "image/jpeg", limit: MAX_ID_PHOTO }), h(({ inst, me, req }) => idc.savePhoto(inst, me, uuid(req), Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)), 201));
 
 teacherRouter.get("/me", h(({ inst, me }) => t.whoAmI(inst, me)));
 teacherRouter.get("/dashboard", h(({ inst, me }) => t.dashboard(inst, me)));

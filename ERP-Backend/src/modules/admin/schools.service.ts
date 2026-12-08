@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { supabaseAdmin } from "../../../db/client";
+import { setPlanModules } from "./modules.service";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
 import { clearEntitlementCache } from "../../lib/entitlements";
@@ -31,7 +33,22 @@ export async function listPlans(includeInactive = false) {
     .select("id, code, name, price_per_student_paise, student_limit, staff_limit, campus_limit, storage_gb, sort_order, is_active")
     .order("sort_order", { ascending: true });
   if (!includeInactive) q = q.eq("is_active", true);
-  return check(await q);
+  const rows = check(await q) as { code: string }[];
+  // a plan made for one school is not offered to the others
+  return includeInactive ? rows : rows.filter((p) => !p.code.startsWith(CUSTOM_PREFIX));
+}
+
+export const CUSTOM_PREFIX = "custom-";
+async function createCustomPlan(c: NonNullable<SchoolInput["custom_plan"]>): Promise<{ id: string }> {
+  const code = `${CUSTOM_PREFIX}${randomUUID().slice(0, 8)}`;
+  const row = check(await supabaseAdmin.from("plans").insert({ code, name: c.name, price_per_student_paise: c.price_per_student_paise, student_limit: c.student_limit, sort_order: 900, show_on_pricing: false }).select("id").single()) as { id: string };
+  try {
+    await setPlanModules(code, c.module_codes);
+  } catch (err) {
+    await supabaseAdmin.from("plans").delete().eq("id", row.id);
+    throw err;
+  }
+  return row;
 }
 
 async function planByCode(code: string): Promise<{ id: string }> {
@@ -172,6 +189,10 @@ export interface SchoolInput {
   gst_number?: string | null;
   plan_code?: string;
   status?: "Pending" | "Trial" | "Active";
+  /** Length of this school's free trial, instead of the platform default. */
+  trial_days?: number;
+  /** A plan made for this school only, instead of one of the listed plans. */
+  custom_plan?: { name: string; price_per_student_paise: number; student_limit: number | null; module_codes: string[] };
   /** Optional first administrator for the school. */
   admin?: { first_name: string; last_name: string; email: string; password: string };
 }
@@ -189,14 +210,16 @@ export async function createSchool(input: SchoolInput, actorProfileId?: string) 
   if (code.length < 2) throw new HttpError(400, "School code must be at least 2 characters.");
   if (!input.code) code = await freeCode(code); // branches of one school start with the same letters
 
-  const trialDays = await getSetting<number>("general.trial_days", 14);
+  const trialDays = input.trial_days ?? await getSetting<number>("general.trial_days", 14);
   const status = input.status ?? "Trial";
-  const plan = await planByCode(input.plan_code ?? "standard");
-  const { plan_code: _p, status: _s, code: _c, admin, ...fields } = input;
+  const custom = input.custom_plan ? await createCustomPlan(input.custom_plan) : null;
+  const plan = custom ?? await planByCode(input.plan_code ?? "standard");
+  const { plan_code: _p, status: _s, code: _c, admin, trial_days: _t, custom_plan: _cp, ...fields } = input;
+  const dropPlan = async () => { if (custom) await supabaseAdmin.from("plans").delete().eq("id", custom.id); };
 
-  const inst = check(
-    await supabaseAdmin.from("institutions").insert({ ...fields, code, status }).select("id").single()
-  ) as { id: string };
+  const made = await supabaseAdmin.from("institutions").insert({ ...fields, code, status }).select("id").single();
+  if (made.error) await dropPlan();
+  const inst = check(made) as { id: string };
   try { const { seedSchoolDefaults } = await import("../school/defaults.service"); await seedSchoolDefaults(inst.id); } catch (e) { console.error("Default school data not added:", e); }
 
   const sub = await supabaseAdmin.from("subscriptions").insert({
@@ -208,6 +231,7 @@ export async function createSchool(input: SchoolInput, actorProfileId?: string) 
   });
   if (sub.error) {
     await supabaseAdmin.from("institutions").delete().eq("id", inst.id);
+    await dropPlan();
     throw new HttpError(500, sub.error.message);
   }
 
@@ -217,6 +241,7 @@ export async function createSchool(input: SchoolInput, actorProfileId?: string) 
     } catch (err) {
       // do not leave a half-created school behind
       await supabaseAdmin.from("institutions").delete().eq("id", inst.id);
+      await dropPlan();
       throw err;
     }
     // the welcome email never contains the password: the administrator was given it separately

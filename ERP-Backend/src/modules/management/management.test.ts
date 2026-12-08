@@ -138,7 +138,7 @@ async function call(who: string, url: string, body?: unknown, method?: string) {
 const touched = () => new Set(h.state.queries.flatMap((q) => q.filters.filter(([, col]) => col.endsWith("institution_id")).flatMap(([, , v]) => ([] as unknown[]).concat(v))));
 const writes = () => h.state.queries.filter((q) => q.op !== "select");
 
-const READS = ["/me", "/notifications", "/overview", "/comparison", "/calendar?from=2026-11-01&to=2026-11-30", "/group", "/compare", "/colleges", "/finance", "/fee-rules", "/policies", "/staff-moves", "/access", "/consolidation", "/demand", "/projects", "/shared-services", "/contracts", "/approval-matrix", "/targets", "/branches", "/scorecard", "/transfers", "/branch-settings", "/academics", "/performance-finance", "/admissions", "/staff", "/operations",
+const READS = ["/me", "/notifications", "/overview", "/comparison", "/calendar?from=2026-11-01&to=2026-11-30", "/group", "/compare", "/colleges", "/plans", "/finance", "/fee-rules", "/policies", "/staff-moves", "/access", "/consolidation", "/demand", "/projects", "/shared-services", "/contracts", "/approval-matrix", "/targets", "/branches", "/scorecard", "/transfers", "/branch-settings", "/academics", "/performance-finance", "/admissions", "/staff", "/operations",
   "/progress-cards", "/finance-live", "/fee-collection", "/outstanding", "/income-spending", "/funnel", "/student-strength", "/seat-matrix", "/seat-tracking", "/merit-list", "/staff-strength", "/payroll", "/hr-analytics", "/compliance", "/principal-leave", "/transport", "/hostel", "/library", "/store", "/safety", "/canteen", "/houses", "/reports"];
 
 describe("one group never reads another", () => {

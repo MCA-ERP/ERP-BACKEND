@@ -42,6 +42,17 @@ const PARENT_REQUESTS: { key: string; tab: string; one: string; many: string; de
   { key: "app", tab: "from-the-apps", one: "request from the parent app", many: "requests from the parent app", detail: "Approve or decline" },
 ];
 
+/** For a school on trial, from 15 days before it ends. */
+export async function trialNotice(inst: string, now = new Date()): Promise<Alert | null> {
+  const s = (await supabaseAdmin.from("platform_school_overview").select("status, trial_ends_on").eq("id", inst).maybeSingle()).data as { status: string; trial_ends_on: string | null } | null;
+  if (s?.status !== "Trial" || !s.trial_ends_on) return null;
+  const today = new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 10); // India time
+  const days = Math.round((Date.parse(s.trial_ends_on) - Date.parse(today)) / 86_400_000);
+  if (days > 15) return null;
+  const title = days < 0 ? "Your free trial has ended" : days === 0 ? "Your free trial ends today" : `Your free trial ends in ${days} day${days === 1 ? "" : "s"}`;
+  return { key: "trial", severity: days <= 3 ? "critical" : "warning", title, detail: "Choose a paid plan to keep using the portal", count: 1, href: "/school/billing" };
+}
+
 /** What needs the school's attention, worked out from live data so an item disappears once it is dealt with. */
 export async function notifications(inst: string, admin: boolean, parentDesk: boolean) {
   const alerts: Alert[] = [];
@@ -51,13 +62,17 @@ export async function notifications(inst: string, admin: boolean, parentDesk: bo
     admin ? supabaseAdmin.from("student_leaves").select("id", { count: "exact", head: true }).eq("institution_id", inst).eq("status", "Pending") : Promise.resolve({ count: 0 }),
     parentDesk ? supabaseAdmin.from("parent_requests").select("kind, req_type").eq("institution_id", inst).in("status", ["Pending", "Code sent", "Number verified", "Sent"]).limit(1000) : Promise.resolve({ data: [], error: null }),
   ]);
+  if (admin) {
+    const trial = await trialNotice(inst);
+    if (trial) alerts.push(trial);
+  }
   for (const a of await openAlerts(inst)) alerts.push({ key: `alert-${a.id}`, severity: "warning", title: alertTitle(a), detail: a.message, count: 1, href: "/school/visitors/emergency-register" });
   const unread = (ann as { read?: boolean; title?: string }[]).filter((a) => !a.read);
   if (unread.length) alerts.push({ key: "announcements", severity: "info", title: unread.length === 1 ? "New announcement" : `${unread.length} new announcements`, detail: unread[0].title ?? "From the platform team", count: unread.length, href: "/school" });
   const sl = (staffLeave as { count: number | null }).count ?? 0;
-  if (sl) alerts.push({ key: "staff-leave", severity: "warning", title: `${sl} staff leave ${sl === 1 ? "request" : "requests"} waiting`, detail: "Approve or send back", count: sl, href: "/school/hr/leave-management" });
+  if (sl) alerts.push({ key: "staff-leave", severity: "warning", title: `${sl} staff leave ${sl === 1 ? "request" : "requests"} waiting`, detail: "Approve or send back", count: sl, href: "/school/hr/leave-management?tab=approvals" });
   const stl = (studentLeave as { count: number | null }).count ?? 0;
-  if (stl) alerts.push({ key: "student-leave", severity: "warning", title: `${stl} student leave ${stl === 1 ? "request" : "requests"} waiting`, detail: "Approve or reject", count: stl, href: "/school/attendance/leave-management" });
+  if (stl) alerts.push({ key: "student-leave", severity: "warning", title: `${stl} student leave ${stl === 1 ? "request" : "requests"} waiting`, detail: "Approve or reject", count: stl, href: "/school/attendance/leave-management?tab=leave-approval" });
   const waiting = (check(parentRows) ?? []) as { kind: string; req_type: string | null }[];
   for (const p of PARENT_REQUESTS) {
     const n = waiting.filter((r) => (r.kind === "other" && r.req_type === "Link child" ? "link" : r.kind) === p.key).length;

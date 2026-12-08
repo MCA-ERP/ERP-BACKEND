@@ -48,11 +48,18 @@ export async function notifications(can: Can): Promise<{ alerts: Alert[]; total:
   if (can("schools")) {
     add(async () => {
       const n = (await head("institutions").eq("status", "Pending").is("deleted_at", null)).count ?? 0;
-      return n ? { key: "pending_schools", severity: "warning", title: "Schools waiting for approval", detail: `${n} school${n === 1 ? "" : "s"} registered and not yet approved.`, count: n, href: "/super-admin/schools/approval" } : null;
+      return n ? { key: "pending_schools", severity: "warning", title: "Schools waiting for approval", detail: `${n} school${n === 1 ? "" : "s"} registered and not yet approved.`, count: n, href: "/super-admin/schools/registration?tab=approval" } : null;
     });
     add(async () => {
       const n = (await head("school_applications").in("status", ["new", "in_review"])).count ?? 0;
-      return n ? { key: "applications", severity: "info", title: "New school applications", detail: `${n} application${n === 1 ? "" : "s"} to review.`, count: n, href: "/super-admin/schools/applications" } : null;
+      return n ? { key: "applications", severity: "info", title: "New school applications", detail: `${n} application${n === 1 ? "" : "s"} to review.`, count: n, href: "/super-admin/schools/registration?tab=application" } : null;
+    });
+  }
+  if (can("subscriptions")) {
+    add(async () => {
+      const day = (n: number) => new Date(Date.now() + 330 * 60_000 + n * 86_400_000).toISOString().slice(0, 10);
+      const n = (await head("platform_school_overview").eq("status", "Trial").gte("trial_ends_on", day(0)).lte("trial_ends_on", day(15))).count ?? 0;
+      return n ? { key: "trials_ending", severity: "warning", title: "Trials ending soon", detail: `${n} school trial${n === 1 ? " ends" : "s end"} within 15 days.`, count: n, href: "/super-admin/subscriptions/trial?tab=expiry" } : null;
     });
   }
   if (can("support")) {
@@ -66,43 +73,39 @@ export async function notifications(can: Can): Promise<{ alerts: Alert[]; total:
         const created = new Date(t.created_at).getTime();
         return (!t.first_response_at && now > created + p.first_response_hours * 3_600_000) || now > created + p.resolution_hours * 3_600_000;
       }).length;
-      return late ? { key: "tickets_overdue", severity: "critical", title: "Support tickets past their target", detail: `${late} ticket${late === 1 ? " is" : "s are"} overdue for a reply or a fix.`, count: late, href: "/super-admin/support" } : null;
+      return late ? { key: "tickets_overdue", severity: "critical", title: "Support tickets past their target", detail: `${late} ticket${late === 1 ? " is" : "s are"} overdue for a reply or a fix.`, count: late, href: "/super-admin/support/tickets" } : null;
     });
     add(async () => {
       const n = (await head("support_tickets").is("assigned_to", null).eq("status", "Open")).count ?? 0;
-      return n ? { key: "tickets_unassigned", severity: "warning", title: "Unassigned tickets", detail: `${n} open ticket${n === 1 ? "" : "s"} nobody owns yet.`, count: n, href: "/super-admin/support" } : null;
+      return n ? { key: "tickets_unassigned", severity: "warning", title: "Unassigned tickets", detail: `${n} open ticket${n === 1 ? "" : "s"} nobody owns yet.`, count: n, href: "/super-admin/support/assignment" } : null;
     });
   }
   if (can("payments")) {
     add(async () => {
       const rows = check(await supabaseAdmin.from("platform_invoice_overview").select("balance_paise").eq("status", "Overdue")) as { balance_paise: number }[];
       const total = rows.reduce((a, r) => a + r.balance_paise, 0);
-      return rows.length ? { key: "invoices_overdue", severity: "critical", title: "Overdue invoices", detail: `${rows.length} invoice${rows.length === 1 ? "" : "s"}, ₹${Math.round(total / 100).toLocaleString("en-IN")} outstanding.`, count: rows.length, href: "/super-admin/payments" } : null;
+      return rows.length ? { key: "invoices_overdue", severity: "critical", title: "Overdue invoices", detail: `${rows.length} invoice${rows.length === 1 ? "" : "s"}, ₹${Math.round(total / 100).toLocaleString("en-IN")} outstanding.`, count: rows.length, href: "/super-admin/payments/invoices?tab=unpaid" } : null;
     });
     add(async () => {
       const n = (await head("refund_requests").eq("status", "pending")).count ?? 0;
-      return n ? { key: "refund_requests", severity: "warning", title: "Refund requests waiting", detail: `${n} request${n === 1 ? "" : "s"} need a decision.`, count: n, href: "/super-admin/payments" } : null;
+      return n ? { key: "refund_requests", severity: "warning", title: "Refund requests waiting", detail: `${n} request${n === 1 ? "" : "s"} need a decision.`, count: n, href: "/super-admin/payments/refunds" } : null;
     });
     add(async () => {
       const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
       const n = (await head("payment_orders").eq("status", "failed").gte("created_at", since)).count ?? 0;
-      return n ? { key: "payments_failed", severity: "warning", title: "Failed online payments", detail: `${n} attempt${n === 1 ? "" : "s"} failed in the last 7 days.`, count: n, href: "/super-admin/payments" } : null;
+      return n ? { key: "payments_failed", severity: "warning", title: "Failed online payments", detail: `${n} attempt${n === 1 ? "" : "s"} failed in the last 7 days.`, count: n, href: "/super-admin/payments/transactions?tab=failed" } : null;
     });
   }
   if (can("subscriptions")) {
     add(async () => {
       const n = (await head("platform_school_overview").eq("status", "Active").gte("renews_on", day()).lte("renews_on", day(7))).count ?? 0;
-      return n ? { key: "renewals_soon", severity: "info", title: "Renewals this week", detail: `${n} school${n === 1 ? "" : "s"} renew in the next 7 days.`, count: n, href: "/super-admin/subscriptions?tab=renewals" } : null;
-    });
-    add(async () => {
-      const n = (await head("platform_school_overview").eq("status", "Trial").gte("trial_ends_on", day()).lte("trial_ends_on", day(3))).count ?? 0;
-      return n ? { key: "trials_ending", severity: "warning", title: "Trials ending soon", detail: `${n} trial${n === 1 ? "" : "s"} end within 3 days.`, count: n, href: "/super-admin/subscriptions?tab=trials" } : null;
+      return n ? { key: "renewals_soon", severity: "info", title: "Renewals this week", detail: `${n} school${n === 1 ? "" : "s"} renew in the next 7 days.`, count: n, href: "/super-admin/subscriptions/renewal" } : null;
     });
   }
   if (can("users")) {
     add(async () => {
       const n = (await head("user_profiles").gt("locked_until", new Date().toISOString())).count ?? 0;
-      return n ? { key: "locked_accounts", severity: "warning", title: "Locked accounts", detail: `${n} account${n === 1 ? " is" : "s are"} locked after wrong passwords.`, count: n, href: "/super-admin/users" } : null;
+      return n ? { key: "locked_accounts", severity: "warning", title: "Locked accounts", detail: `${n} account${n === 1 ? " is" : "s are"} locked after wrong passwords.`, count: n, href: "/super-admin/users/directory?tab=locked" } : null;
     });
   }
 
