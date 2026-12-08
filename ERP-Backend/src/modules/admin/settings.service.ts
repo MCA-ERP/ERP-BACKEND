@@ -156,11 +156,21 @@ export async function updateSettings(values: Record<string, unknown>, actorProfi
     return { key, value: parsed.data, updated_by: actorProfileId ?? null, updated_at: new Date().toISOString() };
   });
   if (!rows.length) return getSettings();
-  if (values["security.require_2fa_staff"] === true || values["security.require_2fa_school_admins"] === true) {
+  const method = values["security.mfa_methods"];
+  const asksForCodes = ["security.require_2fa_staff", "security.require_2fa_school_admins", "security.require_2fa_principals"].some((k) => values[k] === true);
+  if (asksForCodes || method === "sms" || method === "email") {
     const { deliveryAvailable } = await import("../auth/otp");
     const d = await deliveryAvailable();
     if (!d.ok) throw new HttpError(400, "Sign-in codes cannot be delivered yet. Set up SMS (with the Sign-in code template id) or email first, otherwise nobody could sign in.");
+    const live = process.env.NODE_ENV === "production";
+    if (method === "email" && live && !d.email) throw new HttpError(400, "Email is not set up yet, so codes cannot go by email only.");
+    if (method === "sms") {
+      if (live && !d.sms) throw new HttpError(400, "SMS is not set up yet, so codes cannot go by SMS only.");
+      const me = actorProfileId ? ((await supabaseAdmin.from("user_profiles").select("phone").eq("id", actorProfileId).maybeSingle()).data as { phone: string | null } | null) : null;
+      if (!me?.phone) throw new HttpError(400, "Add your own mobile number first (My account), or you could not sign in with SMS only.");
+    }
   }
+  if (typeof values["files.allowed_types"] === "string" && !/\b(pdf|jpe?g|png)\b/i.test(values["files.allowed_types"])) throw new HttpError(400, "Allow at least one of PDF, JPG or PNG.");
 
   check(await supabaseAdmin.from("platform_settings").upsert(rows, { onConflict: "key" }).select("key"));
   invalidate("settings");

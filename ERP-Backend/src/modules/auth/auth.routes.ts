@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { authGuard } from "../../middleware/authGuard";
+import { notePasswordChanged } from "../../lib/password-expiry";
 import { requirePermission } from "../../middleware/rbacGuard";
 import { supabaseAdmin } from "../../../db/client";
 import { z } from "zod";
@@ -36,6 +37,7 @@ authRouter.post("/password-changed", authGuard, async (req, res) => {
     res.status(500).json({ error: "Could not update the profile." });
     return;
   }
+  await notePasswordChanged(req.user.id);
   res.json({ success: true });
 });
 

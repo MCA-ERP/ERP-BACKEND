@@ -120,7 +120,8 @@ export async function recordSettlement(inst: string, input: unknown, who: string
   const gross = p.reduce((n, x) => n + x.total, 0);
   if (i.fee_gst > gross) throw new HttpError(400, "The fee and GST are more than the payments.");
   const s = check(await supabaseAdmin.from("fee_settlements").insert({ institution_id: inst, ref: i.ref, payments_on: i.payments_on, payments: p.length, gross, fee_gst: i.fee_gst }).select("id").single()) as { id: string };
-  check(await supabaseAdmin.from("fee_payments").update({ settlement_id: s.id }).in("id", p.map((x) => x.id)).select("id"));
+  // a busy day has more payments than one request can name
+  for (let from = 0; from < p.length; from += 200) check(await supabaseAdmin.from("fee_payments").update({ settlement_id: s.id }).eq("institution_id", inst).in("id", p.slice(from, from + 200).map((x) => x.id)).select("id"));
   await audit(inst, who, "Settlement recorded", i.ref, `${p.length} payments, gross ${inr(gross)}, fee and GST ${inr(i.fee_gst)}`);
   return { id: s.id, payments: p.length, gross };
 }
@@ -298,7 +299,7 @@ async function staffNames(inst: string) {
   return new Map(r.map((x) => [x.id, { name: `${x.first_name} ${x.last_name}`.trim(), dept: x.designation ?? "" }]));
 }
 export async function claims(inst: string) {
-  const [rows, names, rules] = await Promise.all([supabaseAdmin.from("staff_claims").select("id, code, staff_id, ctype, description, claim_on, amount, receipts, status, paid_on").eq("institution_id", inst).order("claim_on", { ascending: false }).order("code", { ascending: false }).limit(1000), staffNames(inst), claimRules(inst)]);
+  const [rows, names, rules] = await Promise.all([supabaseAdmin.from("staff_claims").select("id, code, staff_id, ctype, description, claim_on, amount, receipts, status, paid_on").eq("institution_id", inst).order("claim_on", { ascending: false }).order("code", { ascending: false }).limit(20000), staffNames(inst), claimRules(inst)]);
   const items = (check(rows) as { id: string; code: string; staff_id: string; ctype: string; description: string; claim_on: string; amount: number; receipts: number; status: string; paid_on: string | null }[]).map((x) => ({ ...x, staff: names.get(x.staff_id)?.name ?? "", dept: names.get(x.staff_id)?.dept ?? "", limit: rules.items.find((r) => r.ctype === x.ctype)?.limit_amount ?? 0, approver: rules.items.find((r) => r.ctype === x.ctype)?.approver ?? "" }));
   const ms = today().slice(0, 7); const paid = items.filter((x) => x.status === "Paid");
   return { staff: [...names.entries()].map(([id, v]) => ({ id, name: v.name })).sort((a, b) => a.name.localeCompare(b.name)), types: rules.items.map((r) => r.ctype), items, waiting: items.filter((x) => ["Submitted", "HOD approved"].includes(x.status)).length, to_pay: items.filter((x) => x.status === "Approved").length, to_pay_amount: items.filter((x) => x.status === "Approved").reduce((n, x) => n + x.amount, 0), paid_month: paid.filter((x) => (x.paid_on ?? "").startsWith(ms)).reduce((n, x) => n + x.amount, 0), avg_days: paid.length ? Math.round(paid.reduce((n, x) => n + daysBetween(x.claim_on, x.paid_on ?? x.claim_on), 0) / paid.length) : 0 };

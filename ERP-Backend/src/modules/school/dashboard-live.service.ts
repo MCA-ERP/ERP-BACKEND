@@ -206,7 +206,7 @@ export async function kpis(inst: string, yearId: string | undefined, viewer: Vie
   }
   add("Pass rate (last exam)", pass, exam);
 
-  const chapters = (check(await supabaseAdmin.from("curriculum_chapters").select("periods, status").eq("institution_id", inst).limit(1000)) ?? []) as { periods: number; status: string }[];
+  const chapters = (check(await supabaseAdmin.from("curriculum_chapters").select("periods, status").eq("institution_id", inst).limit(20000)) ?? []) as { periods: number; status: string }[];
   add("Syllabus completed", pct(chapters.filter((c) => c.status === "Completed").reduce((n, c) => n + c.periods, 0), chapters.reduce((n, c) => n + c.periods, 0)), "Periods of finished chapters");
 
   const teach = year && has(viewer, "attendance", "hr_payroll") ? await every<{ status: string }>((a, b) => supabaseAdmin.from("staff_attendance").select("status").eq("institution_id", inst).gte("att_date", year.start_date).lte("att_date", year.end_date).order("att_date").order("staff_id").range(a, b)) : [];
@@ -219,7 +219,7 @@ export async function kpis(inst: string, yearId: string | undefined, viewer: Vie
   }
   add("Parent app adoption", app, "Parents with a sign-in");
 
-  const hw = has(viewer, "homework") ? ((check(await supabaseAdmin.from("homework").select("submitted_pct").eq("institution_id", inst).not("submitted_pct", "is", null).limit(1000)) ?? []) as { submitted_pct: number }[]) : [];
+  const hw = has(viewer, "homework") ? ((check(await supabaseAdmin.from("homework").select("submitted_pct").eq("institution_id", inst).not("submitted_pct", "is", null).limit(20000)) ?? []) as { submitted_pct: number }[]) : [];
   add("Homework submitted", hw.length ? Math.round(hw.reduce((n, h) => n + h.submitted_pct, 0) / hw.length) : null, "Average across homework");
 
   return { years, year, items };

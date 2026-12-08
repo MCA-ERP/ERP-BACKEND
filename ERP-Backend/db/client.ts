@@ -22,9 +22,10 @@ if (!supabaseUrl) {
 
 import WebSocket from "ws";
 import { watchingFetch } from "../src/lib/write-watch";
+import { fullReadFetch } from "../src/lib/full-read";
 
-// drops cached sign-in data when an account, role or sign-in is changed (see lib/write-watch)
-const clientOptions = { fetch: watchingFetch() };
+// reads large results completely (lib/full-read), and drops cached sign-in data when an account, role or sign-in is changed (see lib/write-watch)
+const clientOptions = { fetch: watchingFetch(fullReadFetch()) };
 
 // Public client for user-authenticated operations
 export const supabasePublic: SupabaseClient = createClient(supabaseUrl, supabaseAnonKey || "dummy-key", {

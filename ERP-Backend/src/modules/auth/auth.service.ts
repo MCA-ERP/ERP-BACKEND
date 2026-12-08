@@ -5,7 +5,9 @@ import { endOtherSessions, endSessions, recordSession, sessionIdOf } from "../..
 import { isIpBlocked } from "../admin/security.service";
 import { maintenanceState } from "../../lib/maintenance";
 import { getSetting } from "../admin/settings.service";
-import { CODE_TTL_MS, MAX_ATTEMPTS, TRUST_DAYS, deliverCode, hashCode, hashToken, newCode, newDeviceToken, safeEqualHex } from "./otp";
+import { passwordExpired } from "../../lib/password-expiry";
+import { GROUP_ROLE } from "../../lib/group-role";
+import { CODE_TTL_MS, MAX_ATTEMPTS, TRUST_DAYS, deliverCode, hashCode, hashToken, newCode, newDeviceToken, safeEqualHex, platformRequiresCode } from "./otp";
 
 // ─────────────────────────────────────────────
 //  Types
@@ -136,8 +138,8 @@ export async function loginUser(payload: LoginPayload, ctx: LoginContext = { ip:
   const school = profile?.institution_id && roleData.name !== "SuperAdmin" ? profile.institution_id : null;
   const [maintenance, ent] = await Promise.all([school ? maintenanceState() : null, school ? getEntitlements(school) : null]);
 
-  // planned work: school users cannot sign in, the platform team can
-  if (maintenance?.active) throw new HttpError(503, maintenance.message);
+  // planned work: school users cannot sign in, the platform team can. Parents may, to look, when that is switched on.
+  if (maintenance?.active && !(roleData.name === "Parent" && (await getSetting<boolean>("maintenance.parent_read_only", false)))) throw new HttpError(503, maintenance.message);
 
   if (profile && profile.status && profile.status !== "active") return blocked("suspended", "This account is turned off. Contact your administrator.");
   if (ent && ["Pending", "Suspended", "Inactive"].includes(ent.status)) return blocked("school_inactive", `This school is ${ent.status.toLowerCase()}. Contact My Class Assist support.`);
@@ -155,8 +157,15 @@ export async function loginUser(payload: LoginPayload, ctx: LoginContext = { ip:
     await recordSession(sid, profile.id, ctx.ip, ctx.userAgent);
     if (!profile.institution_id && (await getSetting<boolean>("security.single_session_staff", false))) await endOtherSessions(profile.id, sid);
   };
+  // an old platform-team password has to be replaced before the portal opens
+  const expirePassword = async () => {
+    if (!profile || profile.institution_id || roleData.name === GROUP_ROLE) return;
+    const days = await getSetting<number>("security.password_expiry_days", 0);
+    if (passwordExpired(days, data.user.app_metadata?.password_changed_at, data.user.created_at)) await supabaseAdmin.from("user_profiles").update({ must_change_password: true }).eq("id", profile.id);
+  };
   // all are finished before the session is handed out
   await Promise.all([
+    expirePassword(),
     profile ? supabaseAdmin.from("user_profiles").update({ failed_login_count: 0, locked_until: null, last_login_at: new Date().toISOString() }).eq("id", profile.id) : null,
     startSession(),
     logEvent(email, true, "ok", ctx, profile),
@@ -228,8 +237,7 @@ export async function listRoles(): Promise<RoleItem[]> {
 async function codeRequiredFor(profile: { id: string; institution_id: string | null; otp_enabled: boolean }, roleName?: string): Promise<boolean> {
   if (process.env.OTP_REQUIRED_ALL === "true" && process.env.NODE_ENV !== "production") return true; // testing: every user must enter a code
   if (profile.otp_enabled) return true;
-  if (profile.institution_id) return roleName === "InstitutionAdmin" && getSetting<boolean>("security.require_2fa_school_admins", false);
-  return getSetting<boolean>("security.require_2fa_staff", false);
+  return platformRequiresCode(profile.institution_id, roleName);
 }
 
 async function deviceTrusted(profileId: string, token?: string): Promise<boolean> {

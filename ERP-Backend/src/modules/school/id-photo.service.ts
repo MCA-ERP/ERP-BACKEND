@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
-import { privateLink } from "../../lib/private-files";
+import { checkUploadLimits, privateLink } from "../../lib/private-files";
 import { idSettings, roster } from "./student-mgmt.service";
 
 /**
@@ -21,6 +21,7 @@ export async function saveIdPhoto(inst: string, studentId: string, data: Buffer,
   if (data.length > MAX_ID_PHOTO) throw new HttpError(413, "The photo is larger than 1 MB.");
   // judged from the file's own first bytes; the editor always sends a JPEG
   if (!(data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff)) throw new HttpError(415, "Upload a JPG photo.");
+  await checkUploadLimits("jpg", data.length);
   if (!(await roster(inst)).items.some((r) => r.id === studentId)) throw new HttpError(404, "Student not found.");
   const made = await supabaseAdmin.storage.createBucket(PHOTO_BUCKET, { public: false, fileSizeLimit: MAX_ID_PHOTO });
   if (made.error && !/already exists|duplicate/i.test(made.error.message)) throw new HttpError(503, "Photo storage is not available right now.");

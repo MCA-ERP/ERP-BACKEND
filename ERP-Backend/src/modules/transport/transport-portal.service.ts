@@ -14,6 +14,7 @@ import { roster } from "../school/student-mgmt.service";
 import { raiseTicket } from "../teacher/teacher.service";
 import { saved } from "../school/tr-columns";
 import { alertTitle, openAlerts } from "../school/gate-shared";
+import { checkUploadLimits } from "../../lib/private-files";
 
 /**
  * The Transport portal's own reads and writes: dashboard, notifications, settings (read only), messages to parents,
@@ -143,6 +144,7 @@ async function ensureBucket() {
 /** Keep a checked PDF or photo in the private bucket. */
 export async function storeFile(folder: string, fileName: string, mime: string, data: Buffer) {
   const sig = checkScan(mime, data);
+  await checkUploadLimits(sig.ext, data.length);
   await ensureBucket();
   const path = `${folder}/${randomUUID()}.${sig.ext}`;
   const up = await supabaseAdmin.storage.from(BUCKET).upload(path, data, { contentType: sig.mime, upsert: false });

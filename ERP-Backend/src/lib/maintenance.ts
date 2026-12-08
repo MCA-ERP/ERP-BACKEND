@@ -25,6 +25,11 @@ export function maintenanceFrom(s: Record<string, unknown>, now = Date.now()): M
   };
 }
 
+/** With "keep the parent app read-only" on, parents can still look (and sign out) during maintenance. */
+export function parentMayContinue(readOnlyOn: boolean, role: string, method: string, path: string): boolean {
+  return readOnlyOn && role === "Parent" && (method === "GET" || method === "HEAD" || path.endsWith("/auth/logout"));
+}
+
 export async function maintenanceState(): Promise<MaintenanceState> {
   return maintenanceFrom(await getSettings());
 }
