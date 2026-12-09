@@ -23,6 +23,18 @@ authRouter.post("/logout", authGuard, logoutController);
 // GET  /api/v1/auth/me      — Current session profile (protected)
 authRouter.get("/me", authGuard, meController);
 
+// GET  /api/v1/auth/brand — the signed-in person's school name, logo and colour, for their portal to wear
+authRouter.get("/brand", authGuard, async (req, res) => {
+  const inst = req.user?.institutionId;
+  const [school, own] = inst ? await Promise.all([
+    supabaseAdmin.from("institutions").select("name, primary_color, logo_url").eq("id", inst).maybeSingle(),
+    supabaseAdmin.from("school_profile").select("logo").eq("institution_id", inst).maybeSingle(),
+  ]) : [{ data: null }, { data: null }];
+  const s = school.data as { name: string; primary_color: string | null; logo_url: string | null } | null;
+  // the logo the school uploaded itself wins over the one on the platform's record
+  res.json({ name: s?.name ?? null, primary_color: s?.primary_color ?? null, logo: (own.data as { logo: string | null } | null)?.logo ?? s?.logo_url ?? null });
+});
+
 // GET  /api/v1/auth/roles   — List all ERP roles (protected)
 authRouter.get("/roles", authGuard, requirePermission("admin.users.manage"), rolesController);
 

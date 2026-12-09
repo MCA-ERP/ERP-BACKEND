@@ -16,9 +16,11 @@ export function accuracyRules(now = new Date()): string {
 
 /** Takes the "NEXT: a | b" line off the answer. */
 export function splitFollowUps(text: string): { text: string; next: string[] } {
-  const m = /(?:^|\n)[ \t*_]*NEXT[ \t*_]*:[ \t*_]*([^\n]*)\s*$/i.exec(text);
-  if (!m) return { text, next: [] };
-  const next = m[1].split("|").map((q) => q.replace(/[*_`<>]/g, "").trim()).filter((q) => q.length > 2 && q.length <= 90).slice(0, 3);
+  // the line is normally on its own, but the model sometimes puts it at the end of a sentence
+  const at = text.search(/[ \t*_]*\bNEXT[ \t*_]*:/i);
+  if (at < 0) return { text, next: [] };
+  const m = { index: at, 1: text.slice(at).replace(/^[ \t*_]*NEXT[ \t*_]*:/i, "").split("\n")[0] };
+  const next = m[1].split("|").map((q) => q.replace(/[*_`<>"“”]/g, "").trim()).filter((q) => q.length > 2 && q.length <= 90).slice(0, 3);
   return { text: text.slice(0, m.index).trim(), next };
 }
 
@@ -69,7 +71,8 @@ export function linkPages(text: string, guide: string, actions: AssistAction[]):
     if (added >= 4) break;
     const href = findPage(m[1], pages);
     if (!href) continue;
-    const already = actions.find((a) => a.kind === "link" && a.href === href);
+    const path = (h: string) => h.split("?")[0];
+    const already = actions.find((x) => x.kind === "link" && path(x.href) === path(href));
     if (already) continue;
     actions.push({ kind: "link", label: m[1].trim(), href });
     added++;

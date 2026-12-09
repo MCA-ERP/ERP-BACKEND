@@ -403,9 +403,9 @@ export async function decideChange(inst: string, me: string, id: string, input: 
 // ═════════════ vacating ═════════════
 export const LEAVE_REASONS = ["Becoming a day scholar", "Leaving the school", "End of the year", "Parent's request", "Disciplinary", "Other"] as const;
 export const vacateIn = z.object({
-  student_id: uid, left_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose the date."), reason: z.enum(LEAVE_REASONS),
+  student_id: uid, left_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose the date."), reason: z.enum(LEAVE_REASONS), other: z.string().trim().max(50).optional(),
   inspected: z.literal(true, { message: "Inspect the room first." }), keys: z.literal(true, { message: "Collect the keys and locker first." }), dues: z.literal(true, { message: "Clear the hostel and mess dues first." }),
-}).strict();
+}).strict().refine((v) => v.reason !== "Other" || (v.other ?? "").length >= 2, { message: "Say what the reason is.", path: ["other"] });
 /** The hostel and mess lines of a student's dues that are still unpaid. */
 export const hostelDues = (lines: { key: string; due: number }[]) => lines.filter((l) => /:(hostel|mess)$/.test(l.key)).reduce((n, l) => n + l.due, 0);
 export async function vacate(inst: string, input: unknown, from: Sender) {
@@ -422,7 +422,7 @@ export async function vacate(inst: string, input: unknown, from: Sender) {
   }
   const bed = w.place(a.bed_id).bed;
   await ho.allocationAction(inst, a.id, { action: "vacate" });
-  check(await supabaseAdmin.from("hostel_allocations").update({ left_on: i.left_on, leave_reason: i.reason }).eq("id", a.id).eq("institution_id", inst).select("id"));
+  check(await supabaseAdmin.from("hostel_allocations").update({ left_on: i.left_on, leave_reason: i.reason === "Other" ? `Other: ${i.other}` : i.reason }).eq("id", a.id).eq("institution_id", inst).select("id"));
   // an outing approved but not yet taken, and a waiting room change, end with the bed
   const open = check(await supabaseAdmin.from("hostel_attendance").update({ status: "Cancelled" }).eq("institution_id", inst).eq("student_id", i.student_id).eq("status", "Approved").select("gate_pass_id")) as { gate_pass_id: string | null }[];
   const passes = open.flatMap((x) => (x.gate_pass_id ? [x.gate_pass_id] : []));
