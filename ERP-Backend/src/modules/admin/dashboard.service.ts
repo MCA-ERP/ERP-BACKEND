@@ -3,6 +3,8 @@ import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
 import { getAnalytics } from "../billing/billing.service";
 import { listAlerts as securityAlerts } from "./security-mgmt.service";
+import { invalidate, onInvalidate } from "../../lib/cache-bus";
+import { TtlCache } from "../../lib/ttl-cache";
 import { getSetting, updateSettings } from "./settings.service";
 
 const DAY = 86_400_000;
@@ -269,7 +271,32 @@ export function subscriptionAlerts(schools: SchoolRow[], limits: Map<string, num
   return out;
 }
 
-export async function listDashboardAlerts(): Promise<{ alerts: DashboardAlert[]; counts: Record<string, number> }> {
+type AlertList = { alerts: DashboardAlert[]; counts: Record<string, number> };
+
+const alertLists = new TtlCache<AlertList>();
+const openCounts = new TtlCache<number>();
+onInvalidate("alerts", () => {
+  alertLists.clear();
+  openCounts.clear();
+});
+/** How long the sidebar's alert number is reused. Working it out reads a dozen tables. */
+const OPEN_COUNT_MS = 5 * 60_000;
+
+/** The alerts as they are now. People asking at the same moment share one reading. */
+export const listDashboardAlerts = (): Promise<AlertList> => alertLists.get("all", readAlerts, () => 0);
+
+/** The three numbers beside the platform sidebar, each only for someone who may open that area. */
+export async function sidebarCounts(can: (area: string) => boolean) {
+  const count = async (query: PromiseLike<{ count: number | null }>) => (await query).count ?? 0;
+  const [schools_pending, support_open, alerts_open] = await Promise.all([
+    can("schools") ? count(supabaseAdmin.from("platform_school_overview").select("*", { count: "exact", head: true }).eq("status", "Pending")) : 0,
+    can("support") ? count(supabaseAdmin.from("support_tickets").select("*", { count: "exact", head: true }).eq("status", "Open")) : 0,
+    can("dashboard") ? openCounts.get("open", async () => (await listDashboardAlerts()).counts.open, () => OPEN_COUNT_MS).catch(() => 0) : 0,
+  ]);
+  return { schools_pending, support_open, alerts_open };
+}
+
+async function readAlerts(): Promise<AlertList> {
   const today = ymd(new Date(Date.now() + IST_MS));
   const week = ymd(new Date(Date.parse(today) + 7 * DAY));
   const month = new Date(Date.now() - 30 * DAY).toISOString();
@@ -340,10 +367,12 @@ export async function setAlertState(ids: string[], status: "acknowledged" | "res
   if (!ids.length) return { updated: 0 };
   if (status === "new") {
     check(await supabaseAdmin.from("dashboard_alert_states").delete().in("alert_id", ids).select("alert_id"));
+    invalidate("alerts");
     return { updated: ids.length };
   }
   const now = new Date().toISOString();
   check(await supabaseAdmin.from("dashboard_alert_states").upsert(ids.map((alert_id) => ({ alert_id, status, updated_by: actorProfileId ?? null, updated_at: now })), { onConflict: "alert_id" }).select("alert_id"));
+  invalidate("alerts");
   return { updated: ids.length };
 }
 

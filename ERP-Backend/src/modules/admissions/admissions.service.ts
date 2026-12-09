@@ -93,6 +93,9 @@ export async function load(inst: string) {
   const who = new Map(people.map((p) => [p.id, nameOf(p)]));
   const enqById = new Map(enquiries.map((x) => [x.id, x]));
 
+  const feeRule = check(await supabaseAdmin.from("adm_fee_settings").select("*").eq("institution_id", inst).maybeSingle()) as { desk_collects?: boolean } | null;
+  const deskCollects = feeRule?.desk_collects ?? true;
+
   const families: Family[] = [];
   for (const x of enquiries) {
     if (x.status === "Converted" && apps.some((p) => p.enquiry_id === x.id)) continue;
@@ -113,7 +116,7 @@ export async function load(inst: string) {
     else if (x.status === "Allocated") step = portalDone ? 11 : 10;
     else if (x.status === "Registered") step = 9;
     else if (x.status === "Fee paid") step = 8;
-    else if (x.status === "Approved") step = 7;
+    else if (x.status === "Approved") step = deskCollects ? 7 : 8;
     else if (x.status === "Rejected") { step = 6; status = "Rejected"; }
     else if (x.status === "Waitlisted") { step = 6; status = "Waitlisted"; }
     else if (x.status === "Returned") { step = 4; status = "Returned"; }

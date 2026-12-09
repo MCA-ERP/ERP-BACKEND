@@ -124,20 +124,30 @@ export async function releaseExpired(inst: string) {
   return { expired: late.length, offered };
 }
 
-export const DEFAULT_LETTER = `{school} · Admissions
-Ref: {app} · {date}
-Dear Parent,
-We are happy to offer {child} a seat in {class} ({category}) for the coming academic year.
-To accept, pay the admission fee, caution deposit and Term 1 fees of {fee} by {deadline}.
-If the fee is not received by {deadline}, the offer lapses and the seat is offered to the next child on the waitlist.
-We look forward to welcoming {child} to the school.
-Admissions Office`;
+export const DEFAULT_LETTER = `Subject: Offer of admission for {child} to {class}
+
+Dear Parent / Guardian,
+
+We are pleased to tell you that {child} has been selected for admission to {class} ({category}) for the coming academic year, after review of the application and the assessment.
+
+To confirm the seat, please do the following by {deadline}:
+1. Pay the admission fee, caution deposit and Term 1 fees of {fee}.
+2. Submit the original transfer certificate, birth certificate and two passport photographs.
+3. Sign the acceptance slip below and return it to the Admissions Office.
+
+If we do not hear from you by {deadline}, the offer lapses and the seat goes to the next child on the waitlist.
+
+We look forward to welcoming {child} to {school}.
+
+With warm regards,`;
 const STAGES = ["Application received", "Documents returned", "Assessment slot booked", "Result published", "Offer made", "Offer expiring (48 h and 12 h)", "Fee received", "Admission confirmed"];
 
 export async function settings(inst: string) {
   const s = check(await supabaseAdmin.from("adm_settings").select("letter_template, auto_messages").eq("institution_id", inst).maybeSingle()) as { letter_template: string | null; auto_messages: Record<string, boolean> } | null;
   const school = check(await supabaseAdmin.from("institutions").select("name").eq("id", inst).maybeSingle()) as { name: string } | null;
-  return { school: school?.name ?? "", template: s?.letter_template ?? DEFAULT_LETTER, stages: STAGES.map((st) => ({ stage: st, enabled: s?.auto_messages?.[st] !== false })) };
+  const head = check(await supabaseAdmin.from("school_profile").select("address, city, state, pin_code, phone, email, principal, logo").eq("institution_id", inst).maybeSingle()) as { address: string; city: string; state: string; pin_code: string; phone: string; email: string; principal: string; logo: string | null } | null;
+  const letterhead = { address: [head?.address, head?.city, head?.state, head?.pin_code].filter(Boolean).join(", "), contact: [head?.phone, head?.email].filter(Boolean).join(" · "), principal: head?.principal ?? "", logo: head?.logo ?? null };
+  return { school: school?.name ?? "", letterhead, template: s?.letter_template ?? DEFAULT_LETTER, stages: STAGES.map((st) => ({ stage: st, enabled: s?.auto_messages?.[st] !== false })) };
 }
 
 export async function saveSettings(inst: string, body: unknown) {

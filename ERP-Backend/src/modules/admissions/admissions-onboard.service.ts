@@ -1,6 +1,6 @@
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
-import { admissionFees, feeSetup } from "../school/front-office.service";
+import { admissionFees, feeSetup, admissionFeeDesk } from "../school/front-office.service";
 import { admissionYear, classOf, load, type App } from "./admissions.service";
 
 /**
@@ -11,13 +11,9 @@ const one = <T>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? 
 
 // ═════════════ fee assignment (the admission fee, once the application is approved) ═════════════
 export async function feeAssignment(inst: string) {
-  const d = await load(inst);
-  const items = [];
-  for (const f of d.families.filter((x) => x.kind === "application" && x.status === "Active" && x.step === 7)) {
-    const fee = await admissionFees(inst, f.class_sought);
-    items.push({ application_id: f.id, code: f.code, child: f.child, class_sought: f.class_sought, admission_fee: fee?.admission_fee ?? 0, caution: fee?.caution ?? 0, total: (fee?.admission_fee ?? 0) + (fee?.caution ?? 0) });
-  }
-  return { items };
+  const d = await admissionFeeDesk(inst);
+  const items = d.desk_collects ? d.due.map((a) => ({ application_id: a.id, code: a.code, child: a.child, class_sought: a.class_sought, admission_fee: a.admission_fee, caution: a.caution, total: a.total })) : [];
+  return { items, desk_collects: d.desk_collects };
 }
 
 export async function feeStructure(inst: string) {

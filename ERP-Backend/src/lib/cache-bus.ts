@@ -3,7 +3,7 @@
  * worker processes hear it from the process that started them, other servers through Redis (see lib/shared-state).
  * A message that gets lost costs only time: every cache here also expires on its own.
  */
-export type Topic = "profile" | "auth-user" | "auth-token" | "session" | "entitlements" | "permissions" | "pages" | "settings" | "ip-lists" | "management";
+export type Topic = "profile" | "auth-user" | "auth-token" | "session" | "entitlements" | "permissions" | "pages" | "settings" | "ip-lists" | "management" | "alerts";
 
 type Listener = (key?: string) => void;
 type Transport = (topic: Topic, key?: string) => void;

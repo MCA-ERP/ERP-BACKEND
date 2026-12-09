@@ -23,6 +23,7 @@
     "test:node20": ".\\use-node20.cmd vitest run"
   },
   "dependencies": {
+    "@sentry/node": "^10.78.0",
     "@supabase/supabase-js": "^2.49.1",
     "@types/pg": "^8.23.1",
     "cors": "^2.8.5",

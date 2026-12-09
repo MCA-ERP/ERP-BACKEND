@@ -144,8 +144,8 @@ const REGISTERS: Record<string, Reg> = {
     select: "id, name, for_classes, members, status, created_at",
     order: ["name"],
     filters: [],
-    create: z.object({ name: txt(60).min(1), for_classes: txt(80).min(1), members: txt(200).min(1) }).strict(),
-    patch: z.object({ status: z.enum(["Active", "Inactive"]), members: txt(200).min(1) }).partial().strict(),
+    create: z.object({ name: txt(60).min(1), for_classes: txt(300).min(1, "Choose the classes."), members: txt(1000).min(1, "Choose the members.") }).strict(),
+    patch: z.object({ status: z.enum(["Active", "Inactive"]), members: txt(1000).min(1) }).partial().strict(),
   },
   "adm-interviews": {
     table: "adm_interviews",
@@ -300,39 +300,64 @@ const LEVEL_DEFAULTS: [number, string, string, number, string][] = [[1, "Documen
 export async function feeSetup(inst: string) {
   let rows = check(await supabaseAdmin.from("adm_fee_setup").select("class_group, admission_fee, caution, form_fee, sort_order").eq("institution_id", inst).order("sort_order")) as { class_group: string; admission_fee: number; caution: number; form_fee: number; sort_order: number }[];
   if (!rows.length) rows = check(await supabaseAdmin.from("adm_fee_setup").upsert(FEE_DEFAULTS.map(([class_group, admission_fee, caution, form_fee], i) => ({ institution_id: inst, class_group, admission_fee, caution, form_fee, sort_order: i + 1 })), { onConflict: "institution_id,class_group" }).select("class_group, admission_fee, caution, form_fee, sort_order")) as typeof rows;
-  const set = check(await supabaseAdmin.from("adm_fee_settings").select("pay_within_days, online_payment").eq("institution_id", inst).maybeSingle()) as { pay_within_days: number; online_payment: boolean } | null;
-  return { rows: rows.sort((a, b) => a.sort_order - b.sort_order), pay_within_days: set?.pay_within_days ?? 7, online_payment: set?.online_payment ?? true };
+  const set = check(await supabaseAdmin.from("adm_fee_settings").select("*").eq("institution_id", inst).maybeSingle()) as { pay_within_days: number; online_payment: boolean; desk_collects?: boolean } | null;
+  return { rows: rows.sort((a, b) => a.sort_order - b.sort_order), pay_within_days: set?.pay_within_days ?? 7, online_payment: set?.online_payment ?? true, desk_collects: set?.desk_collects ?? true };
 }
 
 export async function saveFeeSetup(inst: string, body: unknown) {
-  const input = z.object({ rows: z.array(z.object({ class_group: txt(40), admission_fee: z.number().int().min(0).max(10_000_000), caution: z.number().int().min(0).max(10_000_000), form_fee: z.number().int().min(0).max(1_000_000) })).min(1).max(20), pay_within_days: z.number().int().min(1).max(90), online_payment: z.boolean() }).strict().parse(body);
+  const input = z.object({ rows: z.array(z.object({ class_group: txt(40), admission_fee: z.number().int().min(0).max(10_000_000), caution: z.number().int().min(0).max(10_000_000), form_fee: z.number().int().min(0).max(1_000_000) })).min(1).max(20), pay_within_days: z.number().int().min(1).max(90), online_payment: z.boolean(), desk_collects: z.boolean().optional() }).strict().parse(body);
   for (const [i, r] of input.rows.entries()) check(await supabaseAdmin.from("adm_fee_setup").upsert({ institution_id: inst, ...r, sort_order: i + 1 }, { onConflict: "institution_id,class_group" }).select("class_group"));
-  check(await supabaseAdmin.from("adm_fee_settings").upsert({ institution_id: inst, pay_within_days: input.pay_within_days, online_payment: input.online_payment }, { onConflict: "institution_id" }).select("institution_id"));
+  check(await supabaseAdmin.from("adm_fee_settings").upsert({ institution_id: inst, pay_within_days: input.pay_within_days, online_payment: input.online_payment, ...(input.desk_collects === undefined ? {} : { desk_collects: input.desk_collects }) }, { onConflict: "institution_id" }).select("institution_id"));
   return feeSetup(inst);
 }
 
 const CLASS_ORDER = ["Nursery", "LKG", "UKG", ...Array.from({ length: 12 }, (_, i) => "Class " + (i + 1))];
 const groupOf = (cls: string) => { const i = CLASS_ORDER.indexOf(cls.split(" ").slice(0, 2).join(" ").replace(/^(Class \d+).*$/, "$1")); return i < 0 ? 1 : i <= 2 ? 0 : i <= 7 ? 1 : i <= 12 ? 2 : 3; };
 
-/** Takes the admission fee for an approved application: the amounts come from the fee setup, the status becomes Fee paid. */
-export async function collectAdmissionFee(inst: string, body: unknown, actor?: string) {
+/** An application can pay its admission fee once the Principal has approved it, before or after registration. */
+export const FEE_STAGES = ["Approved", "Registered", "Allocated"];
+
+/**
+ * Takes the admission fee: the amounts come from the fee setup. An approved application becomes Fee paid; one already
+ * registered keeps its stage. `desk` is the admission desk, which the school can stop from collecting; the accounts
+ * office and the family's online payment are never stopped.
+ */
+export async function collectAdmissionFee(inst: string, body: unknown, actor?: string, desk = false) {
   const { application_id, mode } = z.object({ application_id: z.string().uuid(), mode: z.enum(["UPI", "Card", "Cash", "Cheque", "Net banking"]) }).strict().parse(body);
   const app = check(await supabaseAdmin.from("adm_applications").select("id, class_sought, status").eq("id", application_id).eq("institution_id", inst).maybeSingle()) as { class_sought: string; status: string } | null;
   if (!app) throw new HttpError(404, "Application not found.");
-  if (app.status !== "Approved") throw new HttpError(400, "The admission fee is taken once the application is approved.");
-  const fees = (await feeSetup(inst)).rows;
-  const fee = fees[Math.min(groupOf(app.class_sought), fees.length - 1)];
+  if (!FEE_STAGES.includes(app.status)) throw new HttpError(400, "The admission fee is taken once the application is approved.");
+  const setup = await feeSetup(inst);
+  if (desk && !setup.desk_collects) throw new HttpError(403, "The accounts office collects the admission fee at this school.");
+  const before = check(await supabaseAdmin.from("adm_fee_payments").select("id").eq("institution_id", inst).eq("application_id", application_id).limit(1)) as unknown[];
+  if (before.length) throw new HttpError(409, "The admission fee for this application is already paid.");
+  const fee = setup.rows[Math.min(groupOf(app.class_sought), setup.rows.length - 1)];
   const pay = check(await supabaseAdmin.from("adm_fee_payments").insert({ institution_id: inst, application_id, admission_fee: fee.admission_fee, caution: fee.caution, mode, created_by: actor ?? null }).select(REGISTERS["adm-fee-payments"].select).single()) as unknown as Record<string, unknown>;
-  check(await supabaseAdmin.from("adm_applications").update({ status: "Fee paid" }).eq("id", application_id).eq("institution_id", inst).select("id"));
+  if (app.status === "Approved") check(await supabaseAdmin.from("adm_applications").update({ status: "Fee paid" }).eq("id", application_id).eq("institution_id", inst).select("id"));
   return shape("fee", pay);
 }
 
-/** Gives a paid application its admission number, like TIR/2027/1001, and marks it Registered. */
+/** Approved applications that have not paid yet, with the amount due, and the payments taken so far. */
+export async function admissionFeeDesk(inst: string) {
+  const [apps, paid, setup] = await Promise.all([
+    supabaseAdmin.from("adm_applications").select("id, code, child, class_sought, parent_name, mobile, status, admission_no").eq("institution_id", inst).in("status", FEE_STAGES).order("code").limit(5000),
+    supabaseAdmin.from("adm_fee_payments").select("id, application_id, admission_fee, caution, mode, paid_on, app:application_id(code, child, class_sought)").eq("institution_id", inst).order("paid_on", { ascending: false }).limit(5000),
+    feeSetup(inst),
+  ]);
+  const payments = check(paid) as unknown as { id: string; application_id: string; admission_fee: number; caution: number; mode: string; paid_on: string; app: unknown }[];
+  const done = new Set(payments.map((p) => p.application_id));
+  const due = (check(apps) as { id: string; code: string; child: string; class_sought: string; parent_name: string; mobile: string | null; status: string; admission_no: string | null }[])
+    .filter((a) => !done.has(a.id))
+    .map((a) => { const fee = setup.rows[Math.min(groupOf(a.class_sought), setup.rows.length - 1)]; return { ...a, admission_fee: fee?.admission_fee ?? 0, caution: fee?.caution ?? 0, total: (fee?.admission_fee ?? 0) + (fee?.caution ?? 0) }; });
+  return { due, payments, desk_collects: setup.desk_collects };
+}
+
+/** Gives an approved application its admission number, like TIR/2027/1001, and marks it Registered. */
 export async function generateAdmissionNumber(inst: string, id: string) {
   const app = check(await supabaseAdmin.from("adm_applications").select("id, status, admission_no").eq("id", id).eq("institution_id", inst).maybeSingle()) as { status: string; admission_no: string | null } | null;
   if (!app) throw new HttpError(404, "Application not found.");
   if (app.admission_no) throw new HttpError(409, "It already has an admission number.");
-  if (app.status !== "Fee paid") throw new HttpError(400, "Take the admission fee first.");
+  if (app.status !== "Approved" && app.status !== "Fee paid") throw new HttpError(400, "The Principal has not approved this application yet.");
   const school = check(await supabaseAdmin.from("institutions").select("code").eq("id", inst).maybeSingle()) as { code: string } | null;
   const used = check(await supabaseAdmin.from("adm_applications").select("admission_no").eq("institution_id", inst).not("admission_no", "is", null)) as { admission_no: string }[];
   const next = Math.max(1000, ...used.map((u) => Number(u.admission_no.split("/").pop()) || 0)) + 1;
@@ -346,10 +371,10 @@ export async function approvalLevels(inst: string) {
   return rows.sort((a, b) => a.level - b.level);
 }
 
-/** Moves an application along the approval chain. Level 3 approving makes the offer (status Approved). */
-const LEVEL_ROLES: Record<number, string[]> = { 1: ["InstitutionAdmin", "Principal", "VicePrincipal", "AdmissionsHead", "Registrar", "Receptionist"], 2: ["InstitutionAdmin", "Principal", "VicePrincipal", "AdmissionsHead", "Registrar"], 3: ["InstitutionAdmin", "Principal", "VicePrincipal"] };
+/** Moves an application along the approval chain. The Principal's approval makes the offer (status Approved). */
+const LEVEL_ROLES: Record<number, string[]> = { 1: ["Principal", "VicePrincipal", "AdmissionsHead", "Registrar", "Receptionist"], 2: ["Principal", "VicePrincipal", "AdmissionsHead", "Registrar"], 3: ["Principal"] };
 
-/** Who may decide at each level of the approval chain: the last level is the Principal's (or the School Admin's). `role` is the signed-in user's role; leave it out only for trusted server code. */
+/** Who may decide at each level of the approval chain: only the Principal can approve an admission, at any level. `role` is the signed-in user's role; leave it out only for trusted server code. */
 export async function advance(inst: string, id: string, body: unknown, role?: string) {
   const { action } = z.object({ action: z.enum(["approve", "send-back", "waitlist", "reject", "correct"]) }).strict().parse(body);
   const app = check(await supabaseAdmin.from("adm_applications").select("id, status, level").eq("id", id).eq("institution_id", inst).maybeSingle()) as { status: string; level: number } | null;
@@ -360,11 +385,31 @@ export async function advance(inst: string, id: string, body: unknown, role?: st
   if (action === "correct") { if (app.status !== "Returned") throw new HttpError(400, "Only a returned application can be marked corrected."); update = { status: "Under review", level: 1, level_since: now }; }
   else {
     if (app.status !== "Under review") throw new HttpError(400, "That application is not waiting for a decision.");
-    update = action === "approve" ? (app.level >= 3 ? { status: "Approved" } : { level: app.level + 1, level_since: now }) : action === "send-back" ? { status: "Returned" } : action === "waitlist" ? { status: "Waitlisted" } : { status: "Rejected" };
+    update = action === "approve" ? (app.level >= 3 || role === "Principal" ? { status: "Approved" } : { level: app.level + 1, level_since: now }) : action === "send-back" ? { status: "Returned" } : action === "waitlist" ? { status: "Waitlisted" } : { status: "Rejected" };
   }
   const row = check(await supabaseAdmin.from("adm_applications").update(update).eq("id", id).eq("institution_id", inst).select(REGISTERS["adm-applications"].select).single());
   if (update.status === "Approved") await createOffer(inst, id);
   return appRow(row);
+}
+
+/** Who teaches each class: its class teachers and subject teachers. For choosing interview panel members. */
+export async function classTeachers(inst: string) {
+  type Person = { id: string; first_name: string; last_name: string };
+  const [grades, sections, subjects, staff] = await Promise.all([
+    supabaseAdmin.from("grades").select("id, name").eq("institution_id", inst),
+    supabaseAdmin.from("sections").select("id, grade_id, class_teacher_id").eq("institution_id", inst).limit(5000),
+    supabaseAdmin.from("teacher_subjects").select("teacher_id, section_id").eq("institution_id", inst).limit(20000),
+    supabaseAdmin.from("user_profiles").select("id, first_name, last_name, roles:role_id!inner(name)").eq("institution_id", inst).eq("roles.name", "Teacher").order("first_name").limit(5000),
+  ]);
+  const people = (check(staff) as unknown as Person[]).map((p) => ({ id: p.id, name: `${p.first_name} ${p.last_name}`.replace(/ -$/, "").trim() }));
+  const secs = check(sections) as { id: string; grade_id: string; class_teacher_id: string | null }[];
+  const taught = check(subjects) as { teacher_id: string; section_id: string | null }[];
+  const classes = (check(grades) as { id: string; name: string }[]).map((g) => {
+    const mine = secs.filter((s) => s.grade_id === g.id);
+    const ids = new Set([...mine.map((s) => s.class_teacher_id), ...taught.filter((t) => mine.some((s) => s.id === t.section_id)).map((t) => t.teacher_id)]);
+    return { name: g.name, teachers: people.filter((p) => ids.has(p.id)) };
+  });
+  return { classes, teachers: people };
 }
 
 // ═════════════ entrance marks ═════════════
@@ -415,7 +460,7 @@ export async function allocate(inst: string, id: string, body: unknown) {
   const student = check(await supabaseAdmin.from("students").insert({ institution_id: inst, registration_no: app.admission_no, roll_no: input.roll_no, first_name: first, last_name: rest.join(" ") || "-", gender, date_of_birth: dob, status: "Enrolled" }).select("id").single()) as { id: string };
   try {
     check(await supabaseAdmin.from("student_enrollments").insert({ institution_id: inst, student_id: student.id, academic_year_id: input.academic_year_id, grade_id: input.grade_id, section_id: input.section_id, roll_no: input.roll_no }).select("id"));
-    check(await supabaseAdmin.from("student_profiles").insert({ student_id: student.id, date_of_birth: dob, gender, blood_group: app.details?.blood_group || null, permanent_address: app.details?.address || null }).select("id"));
+    check(await supabaseAdmin.from("student_profiles").insert({ student_id: student.id, date_of_birth: dob, gender, blood_group: app.details?.blood_group || null, permanent_address: app.details?.address || null, previous_school: app.details?.previous_school?.slice(0, 150) || null }).select("id"));
     const g = check(await supabaseAdmin.from("guardians").insert({ institution_id: inst, full_name: app.parent_name, phone: app.mobile ?? "-", email: app.details?.email || null, occupation: app.details?.occupation || null }).select("id").single()) as { id: string };
     check(await supabaseAdmin.from("student_guardians").insert({ student_id: student.id, guardian_id: g.id, relation: app.details?.relation || "Parent", is_primary_contact: true }).select("student_id"));
   } catch (err) {

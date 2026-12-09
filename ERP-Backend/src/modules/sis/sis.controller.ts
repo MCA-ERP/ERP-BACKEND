@@ -23,6 +23,7 @@ const enrollSchema = z.object({
   guardian_phone: z.string().trim().max(30).optional(),
   guardian_relation: z.string().trim().max(50).optional(),
   address: z.string().trim().max(500).optional(),
+  previous_school: z.string().trim().max(150).optional(),
   school_code: z.string().trim().max(50).optional(),
 });
 

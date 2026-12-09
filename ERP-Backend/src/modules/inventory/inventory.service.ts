@@ -390,7 +390,7 @@ export async function notifications(inst: string, profile: string): Promise<{ it
   for (const c of amc.items.filter((x) => x.status === "Expiring" || x.status === "Expired").slice(0, 10)) add({ key: `inv-amc:${c.id}:${c.status}`, tone: "warn", mark: "A", title: `${c.code} ${c.status === "Expired" ? "has expired" : "is ending soon"}`, note: `${c.vendor} · ${c.covers}`, when: `Ends ${nice(c.ends_on)}`, href: `${HREF.maintenance}?tab=contracts` });
   for (const r of up.repairs.filter((x) => x.source === "Help desk").slice(0, 10)) add({ key: `inv-repair:${r.id}`, tone: "info", mark: "R", title: `Repair request: ${r.asset}`, note: r.location, when: nice(r.due), href: `${HREF.maintenance}?tab=repairs` });
   for (const x of exits.items.filter((e) => e.state === "Pending")) add({ key: `exit:${x.id}`, tone: "info", mark: "E", title: `${x.name} is leaving · store clearance pending`, note: x.check, when: `Last day ${nice(x.last_day)}`, href: `${HREF.dashboard}?tab=staff-exit-clearance` });
-  for (const t of (check(tickets) ?? []) as { id: string; code: string; subject: string }[]) add({ key: `hd:${t.id}`, tone: "warn", mark: "?", title: `${t.code} is waiting on you`, note: t.subject, when: "", href: `${BASE}/dashboard/help-desk?tab=my-requests` });
+  for (const t of (check(tickets) ?? []) as { id: string; code: string; subject: string }[]) add({ key: `hd:${t.id}`, tone: "warn", mark: "?", title: `${t.code} is waiting on you`, note: t.subject, when: "", href: `${BASE}/help/help-desk?tab=my-requests` });
   return { items, unread: items.filter((n) => !n.read).length };
 }
 export async function markRead(inst: string, profile: string, input: unknown) {

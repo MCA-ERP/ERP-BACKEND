@@ -474,6 +474,7 @@ adminRouter.use("/edu-groups", eduGroupsRouter);
 const canView = (req: Request) => (area: string) => req.user?.role === "SuperAdmin" || !!req.user?.permissions.includes(`platform.${area}.view`);
 adminRouter.get("/search", h(async (req, res) => res.json(await topbar.search(req.query.q, canView(req)))));
 adminRouter.get("/notifications", h(async (req, res) => res.json(await topbar.notifications(canView(req)))));
+adminRouter.get("/sidebar-counts", h(async (req, res) => res.json(await dash.sidebarCounts(canView(req)))));
 // "Ask AI": the assistant in the corner of the portal
 const chatSchema = z.object({
   messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().trim().min(1).max(4000) })).min(1).max(20),

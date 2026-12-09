@@ -12,12 +12,14 @@ if (typeof (globalThis as any).fetch === "undefined") {
 import express, { Request, Response } from "express";
 import cors from "cors";
 import dotenv from "dotenv";
+import { reportError, startMonitoring } from "./lib/monitor";
 import { testDbConnection } from "../db/client";
 import { authRouter } from "./modules/auth/auth.routes";
 import { institutionRouter } from "./modules/institution/institution.routes";
 import { sisRouter } from "./modules/sis/sis.routes";
 import { academicsRouter } from "./modules/academics/academics.routes";
 import { adminRouter } from "./modules/admin/admin.routes";
+import { helpRouter } from "./modules/help/help.routes";
 import { schoolRouter } from "./modules/school/school.routes";
 import { teacherRouter } from "./modules/teacher/teacher.routes";
 import { accountsRouter } from "./modules/accounts/accounts.routes";
@@ -44,6 +46,7 @@ import { HttpError } from "./lib/http-error";
 import { apiLimiter, corsOptions, loginLimiter, publicLimiter, securityHeaders, webhookLimiter, partnerLimiter } from "./middleware/security";
 
 dotenv.config();
+startMonitoring();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -132,6 +135,7 @@ app.use("/api/v1/inventory", inventoryRouter);
 app.use("/api/v1/health-desk", healthDeskRouter);
 app.use("/api/v1/parent", parentRouter);
 app.use("/api/v1/management", managementRouter);
+app.use("/api/v1/help", helpRouter);
 app.use("/api/v1/applicant", applicantRouter);
 app.use("/api/v1/public/applicant", applicantPublicRouter);
 app.use("/api/v1/public", publicRouter);
@@ -159,6 +163,7 @@ app.use((req: Request, res: Response) => {
 app.use((err: Error, _req: Request, res: Response, _next: express.NextFunction) => {
   if (err instanceof HttpError) {
     if (err.status >= 500) res.locals.errorMessage = err.message;
+    if (err.status === 500) reportError(err);
     const hide = err.status === 500 && process.env.NODE_ENV === "production";
     if (hide) console.error("Request failed:", err.message);
     res.status(err.status).json({ error: hide ? "Internal Server Error" : err.message });
@@ -166,6 +171,7 @@ app.use((err: Error, _req: Request, res: Response, _next: express.NextFunction) 
   }
   res.locals.errorMessage = err.message;
   console.error("Unhandled API Error:", err.stack);
+  reportError(err);
   res.status(500).json({
     error: "Internal Server Error",
     ...(process.env.NODE_ENV === "production" ? {} : { message: err.message }),

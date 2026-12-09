@@ -134,7 +134,8 @@ export async function listSchoolTickets(institutionId: string) {
 }
 
 export async function createSchoolTicket(
-  institutionId: string,
+  /** null for an education group's login, which belongs to no school */
+  institutionId: string | null,
   author: { profileId?: string; name: string },
   input: { subject: string; category: string; subtopic?: string; priority?: string; body: string }
 ) {
@@ -168,7 +169,7 @@ export async function createSchoolTicket(
     throw new HttpError(500, msg.error.message);
   }
   emitEvent("ticket.created", { id: ticket.id, school_id: institutionId, subject: input.subject, priority });
-  return getSchoolTicket(institutionId, ticket.id);
+  return getTicket(ticket.id, false);
 }
 
 async function assertOwned(institutionId: string, id: string) {
@@ -196,5 +197,37 @@ export async function addSchoolMessage(institutionId: string, id: string, author
     .update({ status: "Open", resolved_at: null })
     .eq("id", id)
     .in("status", ["Waiting on school", "Resolved"]);
+  return getTicket(id, false);
+}
+
+// ═════════════ an education group's own tickets ═════════════
+// No school, and each person sees only the tickets they raised.
+export async function listOwnTickets(profileId: string) {
+  return check(
+    await supabaseAdmin
+      .from("support_tickets")
+      .select("id, code, subject, category, priority, status, created_at, updated_at")
+      .is("institution_id", null)
+      .eq("raised_by", profileId)
+      .order("created_at", { ascending: false })
+      .limit(100)
+  );
+}
+
+async function assertRaisedBy(profileId: string, id: string) {
+  const row = check(await supabaseAdmin.from("support_tickets").select("id").eq("id", id).is("institution_id", null).eq("raised_by", profileId).maybeSingle());
+  if (!row) throw new HttpError(404, "Ticket not found.");
+}
+
+export async function getOwnTicket(profileId: string, id: string) {
+  await assertRaisedBy(profileId, id);
+  return getTicket(id, false);
+}
+
+export async function addOwnMessage(profileId: string, name: string, id: string, body: string) {
+  await assertRaisedBy(profileId, id);
+  check(await supabaseAdmin.from("ticket_messages").insert({ ticket_id: id, author_id: profileId, author_name: name, body, is_internal: false }).select("id").single());
+  // a reply reopens a ticket that was waiting or already resolved
+  await supabaseAdmin.from("support_tickets").update({ status: "Open", resolved_at: null }).eq("id", id).in("status", ["Waiting on school", "Resolved"]);
   return getTicket(id, false);
 }

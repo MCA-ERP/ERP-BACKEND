@@ -57,18 +57,29 @@ export async function leaveApprovals(inst: string) {
   const [rows, st] = await Promise.all([supabaseAdmin.from("leave_requests").select("id, code, profile_id, leave_type, from_date, to_date, days, level, level_since, created_at").eq("institution_id", inst).eq("status", "Pending").order("created_at").limit(1000), staffMap(inst)]);
   const now = Date.now(); const R = check(rows) as { id: string; code: string; profile_id: string; leave_type: string; from_date: string; to_date: string; days: number; level: number; level_since: string; created_at: string }[];
   for (const r of R) if (r.level < 3 && now - Date.parse(r.level_since) > LIMIT_H[r.level - 1] * 3600000) { r.level += 1; r.level_since = new Date().toISOString(); check(await supabaseAdmin.from("leave_requests").update({ level: r.level, level_since: r.level_since }).eq("id", r.id).eq("institution_id", inst).select("id")); }
-  const items = R.map((r) => { const hrs = Math.floor((now - Date.parse(r.level_since)) / 3600000); const need = Math.max(needed(Number(r.days)), r.level); return { id: r.id, code: r.code, employee: st.get(r.profile_id)?.name ?? "", detail: [st.get(r.profile_id)?.designation, st.get(r.profile_id)?.department].filter(Boolean).join(" · "), leave: `${r.leave_type} leave`, from: r.from_date, to: r.to_date, days: Number(r.days), route: SHORT.slice(0, need), level: r.level, waiting: hrs < 48 ? `${hrs} h` : `${Math.floor(hrs / 24)} d`, overdue: hrs > LIMIT_H[r.level - 1] * 0.75, status: `With ${SHORT[r.level - 1]}` }; });
+  const heads = new Set((check(await supabaseAdmin.from("user_profiles").select("id, roles:role_id!inner(name)").eq("institution_id", inst).eq("roles.name", "Principal")) as unknown as { id: string }[]).map((p) => p.id));
+  const items = R.map((r) => { const hrs = Math.floor((now - Date.parse(r.level_since)) / 3600000); const need = Math.max(needed(Number(r.days)), r.level); return { approver: heads.has(r.profile_id) ? "School Admin" : "Principal", id: r.id, code: r.code, employee: st.get(r.profile_id)?.name ?? "", detail: [st.get(r.profile_id)?.designation, st.get(r.profile_id)?.department].filter(Boolean).join(" · "), leave: `${r.leave_type} leave`, from: r.from_date, to: r.to_date, days: Number(r.days), route: SHORT.slice(0, need), level: r.level, waiting: hrs < 48 ? `${hrs} h` : `${Math.floor(hrs / 24)} d`, overdue: hrs > LIMIT_H[r.level - 1] * 0.75, status: `With ${SHORT[r.level - 1]}` }; });
   return { levels: LEVELS.map((label, i) => ({ label: `Level ${i + 1} · ${label}`, count: items.filter((x) => x.level === i + 1).length, overdue: items.filter((x) => x.level === i + 1 && x.overdue).length })), items };
+}
+/** Who may decide a staff member's leave. */
+export async function assertMayDecide(inst: string, requester: string, role: string, level = 3) {
+  const who = check(await supabaseAdmin.from("user_profiles").select("roles:role_id(name)").eq("id", requester).eq("institution_id", inst).maybeSingle()) as unknown as { roles: { name: string } | { name: string }[] | null } | null;
+  const theirs = one(who?.roles ?? null)?.name;
+  if (role === "SuperAdmin") return;
+  if (theirs === "Principal") {
+    if (role !== "InstitutionAdmin") throw new HttpError(403, "The Principal's leave goes to the School Admin.");
+    return;
+  }
+  const allowed = theirs === "InstitutionAdmin" || level >= 3 ? ["Principal"] : ["Principal", "VicePrincipal"];
+  if (!allowed.includes(role)) throw new HttpError(403, "Only the Principal can decide this leave.");
 }
 export async function decideLeaveStep(inst: string, id: string, input: unknown, role: string, actor?: string) {
   const { action } = z.object({ action: z.enum(["approve", "send_back"]) }).strict().parse(input);
   const r = check(await supabaseAdmin.from("leave_requests").select("id, days, level, status, profile_id").eq("id", id).eq("institution_id", inst).maybeSingle()) as { id: string; days: number; level: number; status: string; profile_id: string } | null;
   if (!r) throw new HttpError(404, "Not found."); if (r.status !== "Pending") throw new HttpError(409, "That was already decided.");
   if (actor && r.profile_id === actor) throw new HttpError(403, "You cannot decide your own leave.");
-  if (role === "Principal" || role === "VicePrincipal") { const who = check(await supabaseAdmin.from("user_profiles").select("roles:role_id(name)").eq("id", r.profile_id).eq("institution_id", inst).maybeSingle()) as unknown as { roles: { name: string } | { name: string }[] | null } | null; if (one(who?.roles ?? null)?.name === "Principal") throw new HttpError(403, "The Principal's leave goes to the School Admin."); }
-  const allowed = r.level >= 3 ? ["Principal", "InstitutionAdmin"] : ["VicePrincipal", "Principal", "InstitutionAdmin"];
-  if (!allowed.includes(role)) throw new HttpError(403, `Only the ${SHORT[r.level - 1].toLowerCase()} can decide this leave now.`);
-  const need = needed(Number(r.days));
+  await assertMayDecide(inst, r.profile_id, role, r.level);
+  const need = role === "Principal" ? r.level : needed(Number(r.days)); // the Principal's approval is final
   if (action === "send_back") check(await supabaseAdmin.from("leave_requests").update({ status: "Rejected", decided_by: actor ?? null, decided_at: new Date().toISOString() }).eq("id", id).eq("institution_id", inst).select("id"));
   else if (r.level >= need) check(await supabaseAdmin.from("leave_requests").update({ status: "Approved", decided_by: actor ?? null, decided_at: new Date().toISOString() }).eq("id", id).eq("institution_id", inst).select("id"));
   else check(await supabaseAdmin.from("leave_requests").update({ level: r.level + 1, level_since: new Date().toISOString() }).eq("id", id).eq("institution_id", inst).select("id"));

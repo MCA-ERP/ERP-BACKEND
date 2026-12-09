@@ -102,6 +102,9 @@ export async function adminAccess(req: Request, res: Response, next: NextFunctio
 
     if (user.role === "SuperAdmin") return next();
 
+    // the sidebar numbers: open to any platform staff, because the answer holds only the areas they may view
+    if (req.method === "GET" && req.path === "/sidebar-counts" && !user.institutionId && user.permissions.some((p) => p.startsWith("platform."))) return next();
+
     const needed = requiredPermission(req.method, req.path);
     if (user.institutionId || !needed || !user.permissions.includes(needed)) {
       if (res.locals) res.locals.denied = needed ?? "unknown area";

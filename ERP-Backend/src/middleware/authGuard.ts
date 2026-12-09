@@ -118,7 +118,7 @@ export async function authGuard(req: Request, res: Response, next: NextFunction)
 
     if (!verified.ok) {
       if (verified.reason === "unavailable") res.status(503).json({ error: "Sign-in could not be checked just now. Please try again." });
-      else res.status(401).json({ error: "Invalid or expired authentication token." });
+      else res.status(401).json({ error: "Your session has expired, please log in again." });
       return;
     }
 

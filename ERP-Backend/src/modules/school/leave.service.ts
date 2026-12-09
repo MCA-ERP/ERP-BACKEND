@@ -52,12 +52,12 @@ export async function myLeave(inst: string, profileId: string) {
   const year = leaveYear();
   const [pol, requests, who, principal, admin] = await Promise.all([
     policies(inst),
-    supabaseAdmin.from("leave_requests").select("id, leave_type, from_date, to_date, half_day, days, reason, cover_note, status, created_at").eq("profile_id", profileId).gte("from_date", year.start).lte("from_date", year.end).order("from_date", { ascending: false }),
+    supabaseAdmin.from("leave_requests").select("id, leave_type, from_date, to_date, half_day, days, reason, cover_note, status, created_at, decider:decided_by(first_name, last_name)").eq("profile_id", profileId).gte("from_date", year.start).lte("from_date", year.end).order("from_date", { ascending: false }),
     supabaseAdmin.from("user_profiles").select("first_name, last_name, roles:role_id(name, display_name)").eq("id", profileId).maybeSingle(),
     supabaseAdmin.from("user_profiles").select("first_name, last_name, roles:role_id!inner(name)").eq("institution_id", inst).eq("roles.name", "Principal").limit(1),
     supabaseAdmin.from("user_profiles").select("first_name, last_name, roles:role_id!inner(name)").eq("institution_id", inst).eq("roles.name", "InstitutionAdmin").limit(1),
   ]);
-  const list = (requests.data ?? []) as { id: string; leave_type: LeaveType; from_date: string; to_date: string; half_day: boolean; days: number; reason: string; cover_note: string | null; status: string; created_at: string }[];
+  const list = (requests.data ?? []) as { id: string; leave_type: LeaveType; from_date: string; to_date: string; half_day: boolean; days: number; reason: string; cover_note: string | null; status: string; created_at: string; decider?: { first_name: string; last_name: string } | { first_name: string; last_name: string }[] | null }[];
   const balance = pol.map((p) => {
     const taken = list.filter((r) => r.leave_type === p.leave_type && r.status === "Approved").reduce((s, r) => s + Number(r.days), 0);
     const pending = list.filter((r) => r.leave_type === p.leave_type && r.status === "Pending").reduce((s, r) => s + Number(r.days), 0);
@@ -67,12 +67,18 @@ export async function myLeave(inst: string, profileId: string) {
   const isPrincipal = (Array.isArray(person?.roles) ? person?.roles[0] : person?.roles)?.name === "Principal";
   const a0 = ((admin.data ?? []) as { first_name: string; last_name: string }[])[0];
   const p0 = ((principal.data ?? []) as { first_name: string; last_name: string }[])[0];
+  const approver = isPrincipal ? (a0 ? `${a0.first_name} ${a0.last_name}`.trim() + " (School Admin)" : "the school administrator") + ((await hasChairman(inst)) ? " or the Chairman" : "") : p0 ? `${p0.first_name} ${p0.last_name}`.trim() + " (Principal)" : "the Principal";
+  // who decided it, or who it is waiting for
+  const shown = list.map(({ decider, ...r }) => {
+    const d = Array.isArray(decider) ? decider[0] : decider;
+    return { ...r, approver: d ? `${d.first_name} ${d.last_name}`.trim() : r.status === "Pending" ? approver : "—" };
+  });
   return {
     year: year.label,
     person: person ? { name: `${person.first_name} ${person.last_name}`.trim(), role: (Array.isArray(person.roles) ? person.roles[0] : person.roles)?.display_name ?? "" } : null,
-    approver: isPrincipal ? (a0 ? `${a0.first_name} ${a0.last_name}`.trim() + " (School Admin)" : "the school administrator") + ((await hasChairman(inst)) ? " or the Chairman" : "") : p0 ? `${p0.first_name} ${p0.last_name}`.trim() + " (Principal)" : "the school administrator",
+    approver,
     balance,
-    requests: list,
+    requests: shown,
     policy: [
       ...pol.map((p) => ({ rule: `${p.leave_type} leave`, allowance: `${Number(p.allowed_days)} a year`, details: p.details })),
       { rule: "Comp-off", allowance: "For Sunday or holiday duty", details: "Use within 60 days" },

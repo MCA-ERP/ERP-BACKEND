@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const seen = vi.hoisted(() => ({ calls: [] as string[], blockedAddress: false, passwordOk: true, schoolStatus: "Active", maintenance: false }));
+const seen = vi.hoisted(() => ({ calls: [] as string[], blockedAddress: false, passwordOk: true, schoolStatus: "Active", maintenance: false, platform: false }));
 
 vi.mock("../../../db/client", () => {
   const table = (name: string) => {
@@ -8,7 +8,7 @@ vi.mock("../../../db/client", () => {
     const chain: Record<string, unknown> = {};
     const done = () => {
       seen.calls.push(`${op} ${name}`);
-      const data = name === "user_profiles" && op === "read" ? { id: "p1", status: "active", institution_id: "s1", failed_login_count: 0, locked_until: null, role_id: "r1", otp_enabled: false, first_name: "A", last_name: "B", roles: { name: "Faculty" } } : null;
+      const data = name === "user_profiles" && op === "read" ? { id: "p1", status: "active", institution_id: seen.platform ? null : "s1", failed_login_count: 0, locked_until: null, role_id: "r1", otp_enabled: false, first_name: "A", last_name: "B", roles: { name: seen.platform ? "SuperAdmin" : "Faculty" } } : null;
       return Promise.resolve({ data, error: null });
     };
     for (const m of ["select", "eq"]) chain[m] = () => chain;
@@ -19,7 +19,7 @@ vi.mock("../../../db/client", () => {
   };
   const session = { access_token: `x.${Buffer.from(JSON.stringify({ session_id: "11111111-1111-1111-1111-111111111111" })).toString("base64url")}.y`, refresh_token: "r", expires_at: 1 };
   return {
-    supabaseAdmin: { from: table },
+    supabaseAdmin: { from: table, auth: { admin: { signOut: async () => ({}) } } },
     supabasePublic: {
       auth: {
         signInWithPassword: async () => {
@@ -37,10 +37,11 @@ vi.mock("../../lib/maintenance", () => ({ maintenanceState: async () => ({ activ
 vi.mock("../../lib/entitlements", () => ({ getEntitlements: async () => ({ status: seen.schoolStatus, modules: [] }) }));
 
 import { loginUser } from "./auth.service";
+import { signInAddressOf, type SignInAddress } from "./sign-in-address";
 
 const signIn = () => loginUser({ email: "a@b.test", password: "Test-only-value-1" }, { ip: "203.0.113.9", userAgent: "test" });
 
-beforeEach(() => Object.assign(seen, { calls: [], blockedAddress: false, passwordOk: true, schoolStatus: "Active", maintenance: false }));
+beforeEach(() => Object.assign(seen, { calls: [], blockedAddress: false, passwordOk: true, schoolStatus: "Active", maintenance: false, platform: false }));
 
 describe("signing in", () => {
   it("has recorded the session, the sign-in and the reset count before handing out the session", async () => {
@@ -69,5 +70,28 @@ describe("signing in", () => {
     seen.maintenance = true;
     await expect(signIn()).rejects.toMatchObject({ status: 503 });
     expect(seen.calls).not.toContain("upsert user_sessions");
+  });
+});
+
+describe("signing in at the wrong address", () => {
+  const at = (address: SignInAddress) => loginUser({ email: "a@b.test", password: "Test-only-value-1" }, { ip: "203.0.113.9", userAgent: "test", address });
+
+  it("knows each address", () => {
+    expect(signInAddressOf("https://admin.example.in")).toBe("admin");
+    expect(signInAddressOf("https://erp.example.in")).toBe("erp");
+    expect(signInAddressOf("https://example.vercel.app")).toBeNull();
+    expect(signInAddressOf(undefined)).toBeNull();
+  });
+
+  it.each([[true, "erp"], [false, "admin"]] as const)("answers like a wrong password (platform team: %s, at %s)", async (platform, address) => {
+    seen.platform = platform;
+    await expect(at(address)).rejects.toMatchObject({ status: 401, message: "Invalid email or password." });
+    expect(seen.calls).not.toContain("upsert user_sessions");
+    expect(seen.calls).not.toContain("update user_profiles"); // not counted towards a lock
+  });
+
+  it.each([[true, "admin"], [false, "erp"]] as const)("lets people in at their own address (platform team: %s, at %s)", async (platform, address) => {
+    seen.platform = platform;
+    await expect(at(address)).resolves.toBeDefined();
   });
 });
