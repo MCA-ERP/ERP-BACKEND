@@ -172,11 +172,16 @@ export async function gatePassAction(inst: string, id: string, input: unknown, a
 
 // ═════════════ incidents and emergency contacts ═════════════
 export async function incidents(inst: string) {
-  return { items: check(await supabaseAdmin.from("campus_incidents").select("id, code, what, location, reported_by, incident_date, severity, status").eq("institution_id", inst).order("incident_date", { ascending: false }).order("code", { ascending: false }).limit(3000)) as { id: string; code: string; what: string; location: string; reported_by: string; incident_date: string; severity: string; status: string }[] };
+  return { items: check(await supabaseAdmin.from("campus_incidents").select("id, code, what, location, reported_by, incident_date, severity, status, student_name, class_name, section, admission_no").eq("institution_id", inst).order("incident_date", { ascending: false }).order("code", { ascending: false }).limit(3000)) as { id: string; code: string; what: string; location: string; reported_by: string; incident_date: string; severity: string; status: string }[] };
 }
 export async function addIncident(inst: string, input: unknown) {
-  const i = z.object({ what: z.string().trim().min(3, "Say what happened.").max(200), location: z.string().trim().min(2).max(60), reported_by: z.string().trim().min(2).max(80), severity: z.enum(["Low", "Medium", "High"]), incident_date: date.optional() }).strict().parse(input);
-  return check(await supabaseAdmin.from("campus_incidents").insert({ institution_id: inst, ...i, incident_date: i.incident_date ?? today() }).select("id, code").single());
+  const i = z.object({ what: z.string().trim().min(3, "Say what happened.").max(200), location: z.string().trim().min(2).max(60), reported_by: z.string().trim().min(2).max(80), severity: z.enum(["Low", "Medium", "High"]), incident_date: date.optional(), student_id: uid.optional() }).strict().parse(input);
+  const s = i.student_id ? await rosterStudent(inst, i.student_id) : undefined;
+  if (i.student_id && !s) throw new HttpError(404, "That student is not enrolled this year.");
+  const day = i.incident_date ?? today();
+  const row = check(await supabaseAdmin.from("campus_incidents").insert({ institution_id: inst, ...i, incident_date: day, ...(s ? { student_name: s.name, class_name: s.class_name, section: s.section, admission_no: s.registration_no } : {}) }).select("id, code").single());
+  if (s) await tellParents(inst, s.id, "Incident reported at school", `${s.name}: ${i.what} (${i.location}, ${day}). Severity: ${i.severity}. Please contact the school if you have questions.`);
+  return row;
 }
 export async function setIncident(inst: string, id: string, input: unknown) {
   const { status } = z.object({ status: z.enum(["Open", "Investigating", "Closed"]) }).strict().parse(input); return upd("campus_incidents", inst, id, { status });

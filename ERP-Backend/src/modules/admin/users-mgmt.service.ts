@@ -207,7 +207,7 @@ export async function lockedAccounts() {
 
 export async function activeSessions(query: Record<string, unknown>, currentSessionId?: string | null) {
   const p = parsePage(query);
-  const timeout = await getSetting<number>("security.session_timeout_minutes", 480);
+  const timeout = await getSetting<number>("security.session_timeout_minutes", 10);
   const fresh = new Date(Date.now() - timeout * 60_000).toISOString();
   let q = supabaseAdmin
     .from("user_sessions")

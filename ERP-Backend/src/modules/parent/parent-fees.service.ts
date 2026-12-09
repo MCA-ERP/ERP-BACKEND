@@ -141,7 +141,8 @@ export async function payVerify(inst: string, me: string, input: unknown) {
   const p = mine[0];
   if (!p) throw new HttpError(404, "Payment not found.");
   if (!verifyCheckoutSignature(i.razorpay_order_id, i.razorpay_payment_id, i.razorpay_signature)) throw new HttpError(400, "The payment could not be verified. If money was taken it will be matched by the school.");
-  for (const p of mine) if (p.status !== "Paid") check(await supabaseAdmin.from("fee_payments").update({ status: "Paid", paid_on: today(), reference: `${i.razorpay_order_id} ${i.razorpay_payment_id}`.slice(0, 60) }).eq("id", p.id).eq("institution_id", inst).in("status", ["Pending", "Failed"]).select("id"));
+  const unpaid = mine.filter((x) => x.status !== "Paid").map((x) => x.id);
+  if (unpaid.length) check(await supabaseAdmin.from("fee_payments").update({ status: "Paid", paid_on: today(), reference: `${i.razorpay_order_id} ${i.razorpay_payment_id}`.slice(0, 60) }).in("id", unpaid).eq("institution_id", inst).in("status", ["Pending", "Failed"]).select("id"));
   return { ok: true, payment_id: p.id, receipt_no: p.receipt_no, total: p.total };
 }
 
@@ -151,7 +152,10 @@ export async function settleFeeOrder(orderId: string, paymentId: string): Promis
   const rows = (check(await supabaseAdmin.from("fee_payments").select("id, institution_id, status, reference").eq("collected_at", "Online").like("reference", `${orderId}%`).limit(5)) ?? []) as { id: string; institution_id: string; status: string; reference: string }[];
   const mine = rows.filter((r) => r.reference.split(" ")[0] === orderId);
   if (!mine.length) return false;
-  for (const p of mine) if (p.status !== "Paid") check(await supabaseAdmin.from("fee_payments").update({ status: "Paid", paid_on: today(), reference: `${orderId} ${paymentId}`.slice(0, 60) }).eq("id", p.id).eq("institution_id", p.institution_id).in("status", ["Pending", "Failed"]).select("id"));
+  for (const school of new Set(mine.map((x) => x.institution_id))) {
+    const unpaid = mine.filter((x) => x.institution_id === school && x.status !== "Paid").map((x) => x.id);
+    if (unpaid.length) check(await supabaseAdmin.from("fee_payments").update({ status: "Paid", paid_on: today(), reference: `${orderId} ${paymentId}`.slice(0, 60) }).in("id", unpaid).eq("institution_id", school).in("status", ["Pending", "Failed"]).select("id"));
+  }
   return true;
 }
 

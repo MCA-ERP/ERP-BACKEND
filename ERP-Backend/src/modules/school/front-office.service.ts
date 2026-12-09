@@ -4,6 +4,9 @@ import { check } from "../../lib/db";
 import { createOffer } from "./admission-extra.service";
 import { HttpError } from "../../lib/http-error";
 import { aadhaarOk, hideAadhaar } from "../../lib/identity";
+import { privateLink, storePrivateFile } from "../../lib/private-files";
+import { rosterStudent, roster } from "./student-mgmt.service";
+import { tellParents } from "./gate-shared";
 
 /**
  * The front desk of a school: enquiries, visitors, appointments, calls and post. One small config per register keeps the
@@ -68,27 +71,27 @@ const REGISTERS: Record<string, Reg> = {
   },
   complaints: {
     table: "fo_complaints",
-    select: "id, code, raised_by, about, details, assigned_to, raised_on, status, created_at, staff:assigned_to(first_name, last_name)",
+    select: "id, code, raised_by, about, details, department, assigned_to, raised_on, status, created_at, staff:assigned_to(first_name, last_name)",
     order: ["raised_on", "created_at"],
     filters: ["status"],
-    create: z.object({ raised_by: txt(150).min(1, "Enter who raised it."), about: txt(60).min(1), details: txt(500).min(2, "Say what the complaint is."), assigned_to: opt(z.string().uuid()), raised_on: date.optional() }).strict(),
+    create: z.object({ raised_by: txt(150).min(1, "Enter who raised it."), about: txt(60).min(1), details: opt(txt(500)), department: txt(60).min(1, "Choose the department."), assigned_to: opt(z.string().uuid()), raised_on: date.optional() }).strict(),
     patch: z.object({ status: z.enum(["Open", "In progress", "Resolved"]) }).partial().strict(),
   },
   "gate-passes": {
     table: "fo_gate_passes",
-    select: "id, code, kind, person_name, class_dept, reason, out_time, picked_up_by, pass_date, status, created_at, staff:decided_by(first_name, last_name)",
+    select: "id, code, kind, person_name, class_dept, section, admission_no, student_id, pass_kind, in_time, gate_pass_id, reason, out_time, picked_up_by, pass_date, status, created_at, staff:decided_by(first_name, last_name)",
     order: ["pass_date", "created_at"],
     filters: ["kind", "status"],
     create: z.object({ kind: z.enum(["Student", "Staff"]), person_name: txt(150).min(1), class_dept: opt(txt(60)), reason: txt(300).min(2, "Give a reason."), out_time: opt(time), picked_up_by: opt(txt(150)), pass_date: date.optional() }).strict(),
-    patch: z.object({ status: z.enum(["Pending approval", "Expected", "Left", "Out", "Returned", "Rejected"]), out_time: opt(time) }).partial().strict(),
+    patch: z.object({ status: z.enum(["Awaiting parent", "Pending approval", "Expected", "Left", "Out", "Returned", "Rejected"]), out_time: opt(time) }).partial().strict(),
   },
   tickets: {
     table: "hd_tickets",
-    select: "id, code, subject, category, raised_by_name, raised_by_kind, priority, assigned_name, status, rating, first_reply_at, resolved_at, created_at",
+    select: "id, code, subject, category, raised_by_name, raised_by_kind, raised_by_phone, department, created_by, priority, assigned_name, status, rating, first_reply_at, resolved_at, created_at, worked_by, resolution_note, bill_name, bill_path",
     order: ["created_at"],
     filters: ["status", "raised_by_kind"],
-    create: z.object({ subject: txt(250).min(3, "Write the subject."), category: txt(80).min(1), raised_by_name: txt(150).min(1), raised_by_kind: z.enum(["Parent", "Teacher", "Staff"]), priority: z.enum(["High", "Normal", "Low"]).optional(), assigned_name: opt(txt(150)) }).strict(),
-    patch: z.object({ status: z.enum(["Open", "In progress", "Waiting on you", "Resolved"]), priority: z.enum(["High", "Normal", "Low"]), assigned_name: opt(txt(150)), rating: z.number().int().min(1).max(5) }).partial().strict(),
+    create: z.object({ subject: txt(250).min(3, "Write the subject."), category: txt(80).min(1), raised_by_name: txt(150).min(1), raised_by_kind: z.enum(["Parent", "Teacher", "Staff"]), raised_by_phone: opt(txt(30)), department: txt(60).min(1, "Choose the department."), priority: z.enum(["High", "Normal", "Low"]).optional(), assigned_name: opt(txt(150)) }).strict(),
+    patch: z.object({ status: z.enum(["Open", "In progress", "Waiting on you", "Resolved"]), priority: z.enum(["High", "Normal", "Low"]), assigned_name: opt(txt(150)), department: txt(60), worked_by: z.enum(["In-house", "Vendor"]), resolution_note: opt(txt(300)), rating: z.number().int().min(1).max(5) }).partial().strict(),
   },
   "adm-enquiries": {
     table: "adm_enquiries",
@@ -177,6 +180,7 @@ const appRow = <T>(row: T): T => { const r = row as { details?: Record<string, u
 const shape = (name: string, row: Record<string, unknown>) => {
   let out = name === "adm-applications" ? appRow(row) : row;
   if ("staff" in out) out = { ...out, assigned_name: staffName(out.staff), staff: undefined };
+  if (name === "tickets") { const { bill_path, ...rest } = out as Record<string, unknown>; out = { ...rest, has_bill: !!bill_path }; }
   if ("app" in out) { const a = Array.isArray(out.app) ? out.app[0] : out.app; out = { ...out, app: a ?? null }; }
   return out;
 };
@@ -188,15 +192,19 @@ export async function list(inst: string, name: string, query: Record<string, str
   for (const o of r.order) q = q.order(o, { ascending: false, nullsFirst: false });
   const rows = check(await q.limit(2000)) as unknown as Record<string, unknown>[];
   const out = rows.map((x) => shape(name, x));
+  if (name === "tickets") await addPhones(inst, out);
+  if (name === "gate-passes") await followGate(inst, out);
   const term = (query.search ?? "").trim().toLowerCase();
   return { items: term ? out.filter((x) => JSON.stringify(Object.values(x)).toLowerCase().includes(term)) : out };
 }
 
 export async function create(inst: string, name: string, body: unknown, actor?: string) {
+  if (name === "gate-passes" && (body as { kind?: string } | null)?.kind === "Student") return createStudentPass(inst, body, actor);
   const r = reg(name);
   const input = r.create.parse(body) as Record<string, unknown>;
   for (const k of ["assigned_to", "counsellor"]) if (input[k]) await assertStaff(inst, String(input[k]));
-  const row = check(await supabaseAdmin.from(r.table).insert({ ...clean(input), institution_id: inst, created_by: actor ?? null }).select(r.select).single()) as unknown as Record<string, unknown>;
+  if (name === "visitors" && input.id_proof) input.id_proof = String(input.id_proof).replace(/(?<!\d)\d{4}[\s-]?\d{4}[\s-]?(\d{4})(?!\d)/g, "XXXX XXXX $1");
+  const row = check(await supabaseAdmin.from(r.table).insert({ ...clean(input), ...(name === "complaints" ? { details: String(input.details ?? "") } : {}), institution_id: inst, created_by: actor ?? null }).select(r.select).single()) as unknown as Record<string, unknown>;
   return shape(name, row);
 }
 
@@ -206,6 +214,17 @@ export async function patch(inst: string, name: string, id: string, body: unknow
   if (!Object.keys(input).length) throw new HttpError(400, "Nothing to change.");
   const now = new Date().toISOString();
   if (name === "complaints" && input.status) input.resolved_at = input.status === "Resolved" ? now : null;
+  if (name === "tickets" && input.status === "Resolved") {
+    const cur = check(await supabaseAdmin.from("hd_tickets").select("worked_by, bill_path").eq("id", id).eq("institution_id", inst).maybeSingle()) as { worked_by: string | null; bill_path: string | null } | null;
+    if (!cur) throw new HttpError(404, "Record not found.");
+    const by = (input.worked_by as string | undefined) ?? cur.worked_by;
+    if (!by) throw new HttpError(400, "Say who fixed it: in-house or a vendor.");
+    if (by === "Vendor" && !cur.bill_path) throw new HttpError(400, "Upload the vendor's bill before resolving.");
+  }
+  if (name === "gate-passes" && input.status) {
+    const cur = check(await supabaseAdmin.from("fo_gate_passes").select("status").eq("id", id).eq("institution_id", inst).maybeSingle()) as { status: string } | null;
+    if (cur?.status === "Awaiting parent" && input.status !== "Rejected") throw new HttpError(409, "Waiting for the parent to approve or reject this pass.");
+  }
   if (name === "tickets" && input.status) {
     input.resolved_at = input.status === "Resolved" ? now : null;
     if (input.status === "In progress" || input.status === "Waiting on you") {
@@ -249,10 +268,27 @@ async function assertStaff(inst: string, profileId: string) {
   if (!ok) throw new HttpError(400, "Choose someone from this school.");
 }
 
+/** A ticket shows the number its raiser gave; failing that, the one on their staff or user record. */
+async function addPhones(inst: string, rows: Record<string, unknown>[]) {
+  const ids = [...new Set(rows.filter((r) => !r.raised_by_phone && r.created_by).map((r) => String(r.created_by)))];
+  const phones = new Map<string, string>();
+  if (ids.length) {
+    const [staff, users] = await Promise.all([
+      supabaseAdmin.from("hr_staff").select("profile_id, mobile").eq("institution_id", inst).in("profile_id", ids),
+      supabaseAdmin.from("user_profiles").select("id, phone").eq("institution_id", inst).in("id", ids),
+    ]);
+    for (const u of (check(users) ?? []) as { id: string; phone: string | null }[]) if (u.phone) phones.set(u.id, u.phone);
+    for (const t of (check(staff) ?? []) as { profile_id: string; mobile: string | null }[]) if (t.mobile) phones.set(t.profile_id, t.mobile);
+  }
+  for (const r of rows) { r.phone = r.raised_by_phone || phones.get(String(r.created_by)) || null; delete r.created_by; }
+}
+
 /** The people an enquiry can be assigned to. */
 export async function staffChoices(inst: string) {
   const rows = check(await supabaseAdmin.from("user_profiles").select("id, first_name, last_name, roles:role_id(name, display_name)").eq("institution_id", inst).order("first_name").limit(500)) as unknown as { id: string; first_name: string; last_name: string; roles: { name: string; display_name: string } | { name: string; display_name: string }[] | null }[];
-  return rows.map((p) => ({ id: p.id, name: `${p.first_name} ${p.last_name}`.trim(), role: (Array.isArray(p.roles) ? p.roles[0] : p.roles)?.display_name ?? "", kind: (Array.isArray(p.roles) ? p.roles[0] : p.roles)?.name ?? "" })).filter((p) => !["Parent", "Student"].includes(p.kind));
+  const hr = (check(await supabaseAdmin.from("hr_staff").select("profile_id, department, mobile").eq("institution_id", inst).limit(2000)) ?? []) as { profile_id: string; department: string; mobile: string | null }[];
+  const byId = new Map(hr.map((h) => [h.profile_id, h]));
+  return rows.map((p) => ({ id: p.id, name: `${p.first_name} ${p.last_name}`.trim(), role: (Array.isArray(p.roles) ? p.roles[0] : p.roles)?.display_name ?? "", kind: (Array.isArray(p.roles) ? p.roles[0] : p.roles)?.name ?? "", department: byId.get(p.id)?.department ?? "", mobile: byId.get(p.id)?.mobile ?? "" })).filter((p) => !["Parent", "Student"].includes(p.kind));
 }
 
 /** Turns an admission enquiry into an application and marks the enquiry Converted. */
@@ -480,4 +516,73 @@ export async function formFee(inst: string, cls: string) {
 export async function admissionFees(inst: string, cls: string) {
   const fees = (await feeSetup(inst)).rows;
   return fees[Math.min(groupOf(cls), fees.length - 1)];
+}
+
+// ═════════════ help desk: the bill for work a vendor did ═════════════
+const BILLS = "ticket-bills";
+export async function uploadTicketBill(inst: string, id: string, fileName: string, mime: string, data: Buffer) {
+  const t = check(await supabaseAdmin.from("hd_tickets").select("id, bill_path").eq("id", id).eq("institution_id", inst).maybeSingle()) as { id: string; bill_path: string | null } | null;
+  if (!t) throw new HttpError(404, "Ticket not found.");
+  const path = await storePrivateFile(BILLS, `${inst}/${id}`, mime, data);
+  check(await supabaseAdmin.from("hd_tickets").update({ bill_path: path, bill_name: fileName.slice(0, 100) }).eq("id", id).eq("institution_id", inst).select("id"));
+  return { ok: true };
+}
+export async function ticketBillLink(inst: string, id: string) {
+  const t = check(await supabaseAdmin.from("hd_tickets").select("bill_path").eq("id", id).eq("institution_id", inst).maybeSingle()) as { bill_path: string | null } | null;
+  if (!t?.bill_path) throw new HttpError(404, "No bill was uploaded.");
+  return privateLink(BILLS, t.bill_path);
+}
+
+// ═════════════ student gate passes ═════════════
+const GATE_KINDS = ["Early leave", "Short leave", "Hostel leave"] as const;
+const studentPass = z.object({
+  kind: z.literal("Student"), student_id: z.string().uuid("Choose the student."), pass_kind: z.enum(GATE_KINDS), reason: txt(300).min(2, "Give a reason."),
+  out_time: time, in_time: opt(time), picked_up_by: opt(txt(150)), pass_date: date.optional(),
+}).strict();
+
+/** The pupils a pass can be raised for, with their class, section and admission number, and who lives in the hostel. */
+export async function studentChoices(inst: string) {
+  const [r, hostel] = await Promise.all([roster(inst), supabaseAdmin.from("hostel_allocations").select("student_id").eq("institution_id", inst).neq("status", "Vacated").limit(5000)]);
+  const resident = new Set(((hostel.error ? [] : hostel.data) ?? []).map((x) => (x as { student_id: string }).student_id));
+  return r.items.map((s) => ({ id: s.id, name: s.name, class_name: s.class_name, section: s.section, admission_no: s.registration_no, roll_no: s.roll_no, gender: s.gender, status: s.status, hosteler: resident.has(s.id) }));
+}
+
+/** Everything a desk needs about one pupil once the admission number is typed: the class, and who to call. */
+export async function studentSummary(inst: string, studentId: string) {
+  const s = await rosterStudent(inst, studentId);
+  if (!s) throw new HttpError(404, "That student is not enrolled this year.");
+  const links = (check(await supabaseAdmin.from("student_guardians").select("relation, guardians:guardian_id!inner(institution_id, full_name, phone)").eq("student_id", studentId).eq("guardians.institution_id", inst).limit(10)) ?? []) as unknown as { relation: string; guardians: { full_name: string; phone: string } | { full_name: string; phone: string }[] }[];
+  return {
+    id: s.id, name: s.name, class_name: s.class_name, section: s.section, admission_no: s.registration_no, roll_no: s.roll_no, gender: s.gender, status: s.status,
+    guardians: links.map((l) => { const g = Array.isArray(l.guardians) ? l.guardians[0] : l.guardians; return { relation: l.relation, name: g?.full_name ?? "", phone: g?.phone === "-" ? "" : g?.phone ?? "" }; }),
+  };
+}
+
+async function createStudentPass(inst: string, body: unknown, actor?: string) {
+  const i = studentPass.parse(body);
+  const s = await rosterStudent(inst, i.student_id);
+  if (!s) throw new HttpError(404, "That student is not enrolled this year.");
+  const back = i.in_time || null;
+  if (i.pass_kind !== "Early leave" && !back) throw new HttpError(400, "Enter the time the student will be back.");
+  if (back && i.out_time && back <= i.out_time) throw new HttpError(400, "The time back must be after the time out.");
+  if (i.pass_kind === "Hostel leave") {
+    const live = await supabaseAdmin.from("hostel_allocations").select("id").eq("institution_id", inst).eq("student_id", i.student_id).neq("status", "Vacated").limit(1);
+    if (live.error || !(live.data ?? []).length) throw new HttpError(400, "That student does not live in the hostel.");
+  }
+  const row = check(await supabaseAdmin.from("fo_gate_passes").insert({
+    institution_id: inst, kind: "Student", student_id: i.student_id, person_name: s.name, class_dept: s.class_name, section: s.section, admission_no: s.registration_no, pass_kind: i.pass_kind,
+    reason: i.reason, out_time: i.out_time, in_time: i.pass_kind === "Early leave" ? null : back, picked_up_by: i.picked_up_by || null, pass_date: i.pass_date ?? new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }), status: "Awaiting parent", created_by: actor ?? null,
+  }).select(REGISTERS["gate-passes"].select).single()) as unknown as Record<string, unknown>;
+  const when = i.in_time && i.pass_kind !== "Early leave" ? ` and back by ${i.in_time}` : "";
+  await tellParents(inst, i.student_id, "Gate pass needs your answer", `The school asks to let ${s.name} leave at ${i.out_time}${when} (${i.pass_kind.toLowerCase()}: ${i.reason}). Open Requests, Gate Pass to approve or reject.`, actor ?? null);
+  return shape("gate-passes", row);
+}
+
+/** A student pass the parent approved is also on the gate's own records; show where it stands there. */
+async function followGate(inst: string, rows: Record<string, unknown>[]) {
+  const ids = rows.map((r) => r.gate_pass_id).filter(Boolean) as string[];
+  if (!ids.length) return;
+  const res = await supabaseAdmin.from("gate_passes").select("id, status").eq("institution_id", inst).in("id", ids);
+  const at = new Map(((res.error ? [] : res.data) ?? []).map((g) => [(g as { id: string }).id, (g as { status: string }).status]));
+  for (const r of rows) { const s = at.get(String(r.gate_pass_id)); if (s && r.status !== "Rejected") r.status = s === "Cancelled" ? "Rejected" : s; }
 }

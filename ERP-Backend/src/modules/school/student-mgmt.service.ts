@@ -79,6 +79,14 @@ const PERSONAL = z.object({ first_name: txt(100).min(1), last_name: txt(100).min
 const ACADEMIC = z.object({ previous_school: txt(150).optional(), medium: txt(40).optional(), second_language: txt(40).optional() }).strict();
 const CONTACT = z.object({ address: txt(500).optional(), email: z.union([z.string().trim().email().max(255), z.literal("")]).optional(), emergency_name: txt(100).optional(), emergency_phone: txt(30).optional() }).strict();
 
+/** The school admin moves a student between statuses (active, suspended, transferred, left, graduated). */
+export async function setStudentStatus(inst: string, id: string, body: unknown) {
+  const { status } = z.object({ status: z.enum(["Enrolled", "Suspended", "Transferred", "Left", "Graduated"]) }).strict().parse(body);
+  await getStudent(inst, id);
+  check(await supabaseAdmin.from("students").update({ status, updated_at: new Date().toISOString() }).eq("id", id).eq("institution_id", inst).select("id"));
+  return { status };
+}
+
 export async function updateStudent(inst: string, id: string, part: string, body: unknown) {
   await getStudent(inst, id);
   const now = new Date().toISOString();

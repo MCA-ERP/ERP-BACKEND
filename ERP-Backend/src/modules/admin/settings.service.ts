@@ -86,7 +86,7 @@ export const SETTING_SCHEMAS: Record<string, z.ZodTypeAny> = {
   "modules.hide_unused": z.boolean(),
   "modules.default_for_new": z.enum(["off", "on"]),
   "security.min_password_length": z.number().int().min(8).max(64),
-  "security.session_timeout_minutes": z.number().int().min(15).max(10080),
+  "security.session_timeout_minutes": z.number().int().min(5).max(10080),
   "security.require_2fa_staff": z.boolean(),
   "security.require_2fa_school_admins": z.boolean(),
   "security.password_require_number": z.boolean(),

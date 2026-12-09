@@ -168,6 +168,6 @@ export async function raiseTicket(inst: string, profile: string, input: unknown)
   if (!cat) throw new HttpError(400, "Choose one of the listed topics.");
   const open = (check(await supabaseAdmin.from("hd_tickets").select("id").eq("institution_id", inst).eq("created_by", profile).neq("status", "Resolved").limit(20)) ?? []) as unknown[];
   if (open.length >= 20) throw new HttpError(429, "You have many requests still open. Please wait for a reply.");
-  const row = check(await supabaseAdmin.from("hd_tickets").insert({ institution_id: inst, subject: i.subject, category: i.category, raised_by_name: fam.guardian.full_name.slice(0, 150), raised_by_kind: "Parent", priority: i.priority, assigned_name: cat.handled_by, created_by: profile, details: `For ${child.name} (${child.class_label || child.registration_no})\n\n${i.details}`, attachment_name: i.attachment_name ?? null }).select("id, code").single()) as { id: string; code: string };
+  const row = check(await supabaseAdmin.from("hd_tickets").insert({ institution_id: inst, subject: i.subject, category: i.category, raised_by_name: fam.guardian.full_name.slice(0, 150), raised_by_kind: "Parent", priority: i.priority, assigned_name: cat.handled_by, department: cat.handled_by.slice(0, 60), created_by: profile, details: `For ${child.name} (${child.class_label || child.registration_no})\n\n${i.details}`, attachment_name: i.attachment_name ?? null }).select("id, code").single()) as { id: string; code: string };
   return { id: row.id, code: row.code, handled_by: cat.handled_by, reply_hours: cat.reply_hours };
 }

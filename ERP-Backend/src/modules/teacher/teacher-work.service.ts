@@ -259,7 +259,7 @@ export async function sendFeedback(inst: string, me: string, id: string, input: 
   if (!a || a.status === "Draft") throw new HttpError(404, "Assignment not found.");
   const have = new Set(((check(await supabaseAdmin.from("assignment_submissions").select("student_id").eq("institution_id", inst).eq("assignment_id", id)) ?? []) as { student_id: string }[]).map((x) => x.student_id));
   const rows = i.items.filter((x) => have.has(x.student_id));
-  for (const r of rows) check(await supabaseAdmin.from("assignment_submissions").update({ feedback: r.feedback, feedback_sent: true }).eq("assignment_id", id).eq("student_id", r.student_id).eq("institution_id", inst).select("id"));
+  await Promise.all(rows.map(async (r) => check(await supabaseAdmin.from("assignment_submissions").update({ feedback: r.feedback, feedback_sent: true }).eq("assignment_id", id).eq("student_id", r.student_id).eq("institution_id", inst).select("id"))));
   await notifyParents(inst, me, rows.map((r) => r.student_id), `Feedback: ${a.title}`, `Your child's work on "${a.title}" (${a.code}) has been marked. Open the app to see the feedback.`);
   return { sent: rows.length };
 }

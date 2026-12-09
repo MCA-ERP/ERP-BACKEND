@@ -55,7 +55,7 @@ export async function answerFromData(question: string): Promise<AssistResult | n
 async function route(question: string): Promise<AssistResult | null> {
   const q = question.toLowerCase();
   // anything with a qualifier ("per state", "on which plan", "last month") is for the AI agent, which can look it up properly
-  if (question.length > 80 || /\b(plan|state|city|cities|per|by|each|renew|renewal|board|login|logins|when|where|than|since|last|month|week|today|yesterday|revenue|students?|teachers?|parents?|users?|ip|from|between|top|most|least|compare|average|percent|why|how much|how long)\b/.test(q)) return null;
+  if (question.length > 80 || /\b(plan|state|city|cities|per|by|each|renew|renewal|board|login|logins|when|where|than|since|last|month|week|today|yesterday|revenue|students?|teachers?|parents?|users?|ip|from|between|top|most|least|compare|average|percent|why|how much|how long|in|at|near|with|without|named|called|starting|starts|containing|having|over|under|above|below|more|less|highest|lowest|biggest|smallest|oldest|newest|latest|expiring|ending|due|owing|which)\b/.test(q)) return null;
   const wantsFile = /\b(export|download|csv|excel|xlsx|spreadsheet|pdf|print|save)\b/.test(q);
   const status = STATUS_WORDS.find(([re]) => re.test(q))?.[1];
 

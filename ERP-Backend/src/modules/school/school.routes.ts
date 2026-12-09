@@ -158,6 +158,13 @@ schoolRouter.get("/dashboard/activity", view, h((req, _res, inst) => dash.recent
 // ── front office (reception, front-desk and school leadership roles) ──
 const desk = requireRoles("InstitutionAdmin", "Principal", "VicePrincipal", "Receptionist", "FrontOfficeSecurity", "AdmissionsHead", "Registrar");
 const reg = (req: Request) => String(req.params.register);
+schoolRouter.get("/front-office/students", desk, h(async (_req, _res, inst) => ({ items: await fo.studentChoices(inst) })));
+schoolRouter.get("/front-office/students/:id", desk, h(async (req, _res, inst) => fo.studentSummary(inst, uuid(req))));
+schoolRouter.post("/front-office/tickets/:id/bill", desk, express.raw({ type: ["application/pdf", "image/png", "image/jpeg"], limit: MAX_FILE }), h(async (req, res, inst) => {
+  res.status(201);
+  return fo.uploadTicketBill(inst, uuid(req), decodeURIComponent(String(req.headers["x-file-name"] ?? "bill")), String(req.headers["content-type"] ?? "").split(";")[0], Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0));
+}));
+schoolRouter.get("/front-office/tickets/:id/bill", desk, h(async (req, _res, inst) => fo.ticketBillLink(inst, uuid(req))));
 schoolRouter.get("/front-office/staff", desk, h((_req, _res, inst) => fo.staffChoices(inst).then((items) => ({ items }))));
 schoolRouter.get("/front-office/:register", desk, h((req, _res, inst) => fo.list(inst, reg(req), req.query as Record<string, string | undefined>)));
 schoolRouter.post("/front-office/:register", desk, h(async (req, res, inst) => { res.status(201); return { item: await fo.create(inst, reg(req), req.body, req.user?.profileId) }; }));
@@ -238,6 +245,7 @@ schoolRouter.get(stu + "/:id", view, h((req, _res, inst) => sm2.getStudent(inst,
 schoolRouter.get(stu + "/:id/card", view, h((req, _res, inst) => sm2.cardData(inst, uuid(req))));
 schoolRouter.put(stu + "/:id/guardian", staffDesk, h((req, _res, inst) => sm2.saveGuardian(inst, uuid(req), req.body)));
 schoolRouter.put(stu + "/:id/assign", staffDesk, h((req, _res, inst) => sm2.assign(inst, uuid(req), req.body)));
+schoolRouter.put(stu + "/:id/status", requireRoles("InstitutionAdmin", "Principal", "VicePrincipal"), h((req, _res, inst) => sm2.setStudentStatus(inst, uuid(req), req.body)));
 schoolRouter.put(stu + "/:id/:part", staffDesk, h((req, _res, inst) => sm2.updateStudent(inst, uuid(req), String(req.params.part), req.body)));
 
 // ── parents and alumni ──

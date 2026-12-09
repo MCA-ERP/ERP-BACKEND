@@ -42,7 +42,7 @@ export async function checkSession(sessionId: string): Promise<SessionState> {
   const now = Date.now();
   if (c.state !== "ok") return c.state;
 
-  const portalMin = await getSetting<number>("security.session_timeout_minutes", 480);
+  const portalMin = await getSetting<number>("security.session_timeout_minutes", 10);
   const timeoutMin = c.school ? await getSetting<number>("security.session_timeout_school_minutes", portalMin) : portalMin;
   if (now - c.lastSeen > timeoutMin * 60_000) return "idle";
 

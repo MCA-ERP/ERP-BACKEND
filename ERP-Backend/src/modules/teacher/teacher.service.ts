@@ -360,7 +360,7 @@ export async function raiseTicket(inst: string, me: string, input: unknown, kind
   const cat = (await categories(inst)).find((c) => c.name === i.category && c.raised_by === "Staff");
   if (!cat) throw new HttpError(400, "Choose one of the listed topics.");
   const who = await whoAmI(inst, me);
-  const row = check(await supabaseAdmin.from("hd_tickets").insert({ institution_id: inst, subject: i.subject, category: i.category, raised_by_name: who.name, raised_by_kind: kind, priority: i.priority, assigned_name: cat.handled_by, created_by: me, details: i.details, attachment_name: i.attachment_name || null }).select("id, code").single()) as { id: string; code: string };
+  const row = check(await supabaseAdmin.from("hd_tickets").insert({ institution_id: inst, subject: i.subject, category: i.category, raised_by_name: who.name, raised_by_kind: kind, priority: i.priority, assigned_name: cat.handled_by, department: cat.handled_by.slice(0, 60), created_by: me, details: i.details, attachment_name: i.attachment_name || null }).select("id, code").single()) as { id: string; code: string };
   return { id: row.id, code: row.code, handled_by: cat.handled_by, reply_hours: cat.reply_hours };
 }
 

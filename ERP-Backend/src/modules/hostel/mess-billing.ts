@@ -8,7 +8,10 @@ import { hostelRules, ready133, today } from "./hostel-rules";
 export async function applyDuePlans(inst: string, on = today()) {
   if (!(await ready133())) return;
   const due = (check(await supabaseAdmin.from("hostel_allocations").select("id, next_meal_plan_id").eq("institution_id", inst).neq("status", "Vacated").not("next_plan_from", "is", null).lte("next_plan_from", on).limit(2000)) ?? []) as { id: string; next_meal_plan_id: string | null }[];
-  for (const a of due) check(await supabaseAdmin.from("hostel_allocations").update({ meal_plan_id: a.next_meal_plan_id, next_meal_plan_id: null, next_plan_from: null }).eq("id", a.id).eq("institution_id", inst).select("id"));
+  // one update per new plan, however many beds move to it
+  const byPlan = new Map<string | null, string[]>();
+  for (const a of due) byPlan.set(a.next_meal_plan_id, [...(byPlan.get(a.next_meal_plan_id) ?? []), a.id]);
+  await Promise.all([...byPlan].map(async ([plan, ids]) => check(await supabaseAdmin.from("hostel_allocations").update({ meal_plan_id: plan, next_meal_plan_id: null, next_plan_from: null }).in("id", ids).eq("institution_id", inst).select("id"))));
 }
 
 /**

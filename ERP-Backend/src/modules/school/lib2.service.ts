@@ -102,7 +102,7 @@ export async function issueBook(inst: string, input: unknown) {
   const r = check(made);
   await adjustBook(inst, copy.book_id, countChange(copy.status, "Issued"));
   const res = check(await supabaseAdmin.from("lib_reservations").select("id, book_id").eq("institution_id", inst).eq("member_id", i.member_id).eq("book_id", copy.book_id).in("status", ["Waiting", "Ready to collect"])) as { id: string }[];
-  for (const x of res) check(await supabaseAdmin.from("lib_reservations").update({ status: "Issued" }).eq("id", x.id).eq("institution_id", inst).select("id"));
+  if (res.length) check(await supabaseAdmin.from("lib_reservations").update({ status: "Issued" }).in("id", res.map((x) => x.id)).eq("institution_id", inst).select("id"));
   return { ...(r as unknown as object), due };
 }
 /** Why a copy in this condition can't be issued, if it can't. Reference copies go out only when the school's rule allows it. */

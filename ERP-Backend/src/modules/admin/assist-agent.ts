@@ -249,6 +249,28 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
   }
 }
 
+/**
+ * Models often send null for a field they leave out, and the provider then refuses the whole call. Optional fields are
+ * therefore declared as "this type or null", at any depth.
+ */
+function lenient(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(lenient);
+  if (!schema || typeof schema !== "object") return schema;
+  const node = { ...(schema as Record<string, unknown>) };
+  for (const key of ["items", "properties"]) {
+    const inner = node[key];
+    if (key === "items" && inner) node.items = lenient(inner);
+    if (key === "properties" && inner && typeof inner === "object") {
+      const required = new Set(Array.isArray(node.required) ? (node.required as string[]) : []);
+      node.properties = Object.fromEntries(Object.entries(inner as Record<string, unknown>).map(([name, prop]) => {
+        const p = lenient(prop) as Record<string, unknown>;
+        return [name, !required.has(name) && typeof p?.type === "string" && p.enum === undefined ? { ...p, type: [p.type, "null"] } : p];
+      }));
+    }
+  }
+  return node;
+}
+
 type AgentOptions = Parameters<typeof converse>[0];
 
 /** One question for any portal: the accuracy rules go in, page links and next questions come out. */
@@ -280,10 +302,17 @@ async function converse(opts: { provider: "groq" | "anthropic"; model: string; s
       let effort: "medium" | "low" = "medium";
       const think = () => post("https://api.groq.com/openai/v1/chat/completions", { authorization: `Bearer ${process.env.GROQ_API_KEY}` }, {
         model: opts.model, max_tokens: effort === "medium" ? 2400 : 1400, temperature: 0.1, ...(opts.model.includes("gpt-oss") ? { reasoning_effort: effort } : {}),
-        messages: history, tools: tools.map((t) => ({ type: "function", function: t })), tool_choice: "auto",
+        messages: history, tools: tools.map((t) => ({ type: "function", function: { ...t, parameters: lenient(t.parameters) } })), tool_choice: "auto",
       }, controller.signal);
       for (let round = 0; round < 8; round++) {
-        const body = await think().catch((err: { status?: number }) => {
+        const body = await think().catch(async (err: { status?: number; message?: string }) => {
+          // the provider refused a malformed tool call: ask again, up to twice
+          for (let again = 0; again < 2 && err.status === 400 && /tool_use_failed|tool call validation/i.test(err.message ?? ""); again++) {
+            // tell the model what was wrong with its call, so the second try is different from the first
+            const why = /errors: (.*?)(?:\",\"type|$)/s.exec(err.message ?? "")?.[1]?.slice(0, 300) ?? "the arguments did not match the tool's schema";
+            history.push({ role: "user", content: `Your last tool call was refused (${why}). Call the tool again with arguments that match its schema exactly; for example filters is a list of objects like {\"column\": \"status\", \"op\": \"eq\", \"value\": \"Overdue\"}.` });
+            try { return await think(); } catch (e) { err = e as typeof err; }
+          }
           if (effort === "low" || (err.status !== 429 && err.status !== 413)) throw err;
           effort = "low";
           return think();

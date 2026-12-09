@@ -12,6 +12,7 @@ import * as fe from "./parent-fees.service";
 import * as sc from "./parent-school.service";
 import * as mo from "./parent-more.service";
 import * as li from "./parent-life.service";
+import * as gp from "./parent-gatepass.service";
 import * as ca from "./parent-care.service";
 import { MAX_PRIVATE_FILE, PRIVATE_TYPES } from "../../lib/private-files";
 import { parentChat } from "./parent-assist";
@@ -160,6 +161,10 @@ parentRouter.get("/hostel", boarding, h(({ inst, me, req }) => li.hostel(inst, m
 parentRouter.post("/hostel/complaints", boarding, h(({ inst, me, req }) => li.hostelComplaint(inst, me, req.body), 201));
 parentRouter.post("/hostel/room-change", boarding, h(({ inst, me, req }) => li.hostelRoomChange(inst, me, req.body), 201));
 parentRouter.post("/hostel/meal-rating", boarding, h(({ inst, me, req }) => li.messRating(inst, me, req.body), 201));
+
+// ── gate passes the front office raises for a child ──
+parentRouter.get("/gate-passes", seen, h(({ inst, me }) => gp.myGatePasses(inst, me)));
+parentRouter.post("/gate-passes/:id/decision", h(({ inst, me, req }) => gp.decideGatePass(inst, me, String(req.params.id), req.body)));
 
 // ── requests to the school offices ──
 parentRouter.get("/office-requests", seen, h(({ inst, me }) => li.myOfficeRequests(inst, me)));
