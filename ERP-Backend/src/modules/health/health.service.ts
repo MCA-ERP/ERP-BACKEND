@@ -89,7 +89,7 @@ export async function notifications(inst: string, profile: string): Promise<{ it
   if (x.consents.length) add({ key: `health-consents:${x.consents.map((c) => c.code).join(",")}`, tone: "info", mark: "M", title: `${plural(x.consents.length, "parent consent")} waiting`, note: "Approve or decline", when: "", href: `${HREF.records}?tab=parent-consents` });
   if (x.updates) add({ key: `health-updates:${x.on}:${x.updates}`, tone: "info", mark: "U", title: `${plural(x.updates, "health update")} from parents`, note: "Accept or return", when: "", href: `${HREF.records}?tab=parent-consents` });
   if (x.vax.counts.students) add({ key: `health-vax:${x.vax.counts.students}`, tone: "warn", mark: "V", title: "Vaccinations due", note: `${plural(x.vax.counts.students, "student")} · remind parents`, when: "", href: `${HREF.records}?tab=vaccinations` });
-  for (const t of (check(tickets) ?? []) as { id: string; code: string; subject: string }[]) add({ key: `hd:${t.id}`, tone: "warn", mark: "?", title: `${t.code} is waiting on you`, note: t.subject, when: "", href: `${BASE}/dashboard/help-desk?tab=my-requests` });
+  for (const t of (check(tickets) ?? []) as { id: string; code: string; subject: string }[]) add({ key: `hd:${t.id}`, tone: "warn", mark: "?", title: `${t.code} is waiting on you`, note: t.subject, when: "", href: `${BASE}/help/help-desk?tab=my-requests` });
   return { items, unread: items.filter((n) => !n.read).length };
 }
 export async function markRead(inst: string, profile: string, input: unknown) {

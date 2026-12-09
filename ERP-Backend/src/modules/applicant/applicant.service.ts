@@ -273,7 +273,7 @@ function tracker(a: MyApp, docs: { status: string }[], iv: { status: string }[],
   const booked = iv.length > 0;
   const done = iv.some((x) => x.status === "Completed");
   const made = ["Approved", "Fee paid", "Registered", "Allocated"].includes(a.status) || !!offer;
-  const paid = ["Fee paid", "Registered", "Allocated"].includes(a.status) || ["Fee paid", "Confirmed"].includes(offer ?? "");
+  const paid = a.status === "Fee paid" || ["Fee paid", "Confirmed"].includes(offer ?? "");
   const confirmed = !!a.confirmed_at;
   const flags = [true, submitted, verified, booked, done, made, paid, confirmed];
   const current = flags.findIndex((x) => !x);
@@ -349,6 +349,29 @@ export async function uploadDocument(inst: string, profile: string, appId: strin
   const a = await mine(inst, profile, appId);
   const type = DOC_TYPES.find((t) => t.label === docType)?.label;
   if (!type) throw new HttpError(400, "Choose which document this is.");
+  return saveFile(inst, a.id, type, fileName, mime, data);
+}
+
+/** A document the office received and attaches to an application of this school. */
+export async function storeDocument(inst: string, appId: string, docType: string, fileName: string, mime: string, data: Buffer) {
+  const a = check(await supabaseAdmin.from("adm_applications").select("id").eq("id", appId).eq("institution_id", inst).maybeSingle()) as { id: string } | null;
+  if (!a) throw new HttpError(404, "Application not found.");
+  const type = docType.trim().slice(0, 60);
+  if (!type) throw new HttpError(400, "Choose which document this is.");
+  return saveFile(inst, a.id, type, fileName, mime, data);
+}
+
+/** A short-lived link to a document of this school, for the office. */
+export async function staffDocumentLink(inst: string, docId: string) {
+  const d = check(await supabaseAdmin.from("adm_documents").select("storage_path").eq("id", docId).eq("institution_id", inst).maybeSingle()) as { storage_path: string | null } | null;
+  if (!d?.storage_path) throw new HttpError(404, "No file was uploaded for this document.");
+  const s = await supabaseAdmin.storage.from(BUCKET).createSignedUrl(d.storage_path, 300);
+  if (s.error || !s.data) throw new HttpError(502, "Could not open the file.");
+  return { url: s.data.signedUrl };
+}
+
+async function saveFile(inst: string, applicationId: string, type: string, fileName: string, mime: string, data: Buffer) {
+  const a = { id: applicationId };
   if (!data?.length) throw new HttpError(400, "Choose a file to upload.");
   if (data.length > MAX_FILE) throw new HttpError(413, "The file is larger than 5 MB.");
   const sig = SIGS.find((s) => s.mime === mime);

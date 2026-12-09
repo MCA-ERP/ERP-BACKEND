@@ -70,7 +70,7 @@ export async function notifications(inst: string, admin: boolean, parentDesk: bo
   const unread = (ann as { read?: boolean; title?: string }[]).filter((a) => !a.read);
   if (unread.length) alerts.push({ key: "announcements", severity: "info", title: unread.length === 1 ? "New announcement" : `${unread.length} new announcements`, detail: unread[0].title ?? "From the platform team", count: unread.length, href: "/school" });
   const sl = (staffLeave as { count: number | null }).count ?? 0;
-  if (sl) alerts.push({ key: "staff-leave", severity: "warning", title: `${sl} staff leave ${sl === 1 ? "request" : "requests"} waiting`, detail: "Approve or send back", count: sl, href: "/school/hr/leave-management?tab=approvals" });
+  if (sl) alerts.push({ key: "staff-leave", severity: "warning", title: `${sl} staff leave ${sl === 1 ? "request" : "requests"} waiting`, detail: "Waiting for the Principal's decision", count: sl, href: "/school/hr/leave-management?tab=approvals" });
   const stl = (studentLeave as { count: number | null }).count ?? 0;
   if (stl) alerts.push({ key: "student-leave", severity: "warning", title: `${stl} student leave ${stl === 1 ? "request" : "requests"} waiting`, detail: "Approve or reject", count: stl, href: "/school/attendance/leave-management?tab=leave-approval" });
   const waiting = (check(parentRows) ?? []) as { kind: string; req_type: string | null }[];

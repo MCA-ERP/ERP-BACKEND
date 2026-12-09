@@ -16,6 +16,8 @@ import * as b from "./branches.service";
 import * as f from "./performance.service";
 import * as o from "./operations.service";
 import { reports } from "./reports.service";
+import * as support from "../admin/support.service";
+import { activeCategories } from "../admin/support-mgmt.service";
 import { managementChat } from "./management-assist";
 
 /**
@@ -58,6 +60,21 @@ const HOME: Page = "dashboard/group-dashboard", OVERVIEW: Page = "education-grou
   POLICY: Page = "education-group/policies-and-access", BOOKS: Page = "education-group/consolidation", CAPACITY: Page = "education-group/capacity-planner", MODEL: Page = "education-group/operating-model", COLLEGES: Page = "education-group/colleges";
 
 managementRouter.get("/me", see([], ({ group, me, req }) => v.me(group, me, req.user!.fullName ?? req.user!.email)));
+
+// Help & Support: any member may ask My Class Assist for help, and sees only their own tickets
+const newTicket = z.object({
+  subject: z.string().trim().min(3, "Enter a short subject.").max(255),
+  category: z.string().trim().min(1).max(50).default("General"),
+  priority: z.enum(support.PRIORITIES).optional(),
+  subtopic: z.string().trim().max(60).optional(),
+  body: z.string().trim().min(1, "Describe the problem.").max(5000),
+});
+const named = (req: Request) => req.user!.fullName ?? req.user!.email;
+managementRouter.get("/support/categories", see([], async () => ({ categories: await activeCategories() })));
+managementRouter.get("/support/tickets", see([], async ({ me }) => ({ tickets: await support.listOwnTickets(me) })));
+managementRouter.post("/support/tickets", see([], ({ group, me, req }) => support.createSchoolTicket(null, { profileId: me, name: `${named(req)} (${group.name})` }, newTicket.parse(req.body))));
+managementRouter.get("/support/tickets/:id", see([], ({ me, req }) => support.getOwnTicket(me, uuid(req))));
+managementRouter.post("/support/tickets/:id/messages", see([], ({ me, req }) => support.addOwnMessage(me, named(req), uuid(req), z.object({ body: z.string().trim().min(1, "Write a message.").max(5000) }).parse(req.body).body)));
 managementRouter.get("/notifications", see([], ({ group, me }) => v.notifications(group, me)));
 managementRouter.post("/notifications/read", see([], ({ me, req }) => v.markRead(me, req.body)));
 managementRouter.get("/overview", see([HOME], ({ group, req }) => v.overview(group, req.query.school)));

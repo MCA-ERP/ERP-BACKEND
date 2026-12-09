@@ -5,6 +5,7 @@ import { requireRoles } from "../../middleware/rbacGuard";
 import { requireInstitutionId } from "../../lib/tenant";
 import { HttpError, sendError } from "../../lib/http-error";
 import * as a from "./accounts.service";
+import { admissionFeeDesk, collectAdmissionFee } from "../school/front-office.service";
 import { paySettlement } from "../school/hr4.service";
 import * as cf from "./accounts-fees.service";
 import * as bl from "./accounts-billing.service";
@@ -58,6 +59,8 @@ accountsRouter.use(categoryGate("accounts"));
 
 accountsRouter.get("/me", h(({ inst, me }) => a.me(inst, me)));
 accountsRouter.get("/overview", h(({ inst }) => a.overview(inst)));
+accountsRouter.get("/admission-fees", h(({ inst }) => admissionFeeDesk(inst)));
+accountsRouter.post("/admission-fees", h(async ({ inst, me, req }) => ({ item: await collectAdmissionFee(inst, req.body, me) }), 201));
 accountsRouter.get("/leadership", h(({ inst }) => a.leadership(inst)));
 accountsRouter.put("/revenue-budget", h(({ inst, req }) => a.saveRevenueBudget(inst, req.body)));
 accountsRouter.get("/notifications", h(({ inst, me }) => a.notifications(inst, me)));

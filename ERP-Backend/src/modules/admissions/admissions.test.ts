@@ -57,8 +57,9 @@ describe("the Admissions portal stays on the signed-in Admissions Head's school"
 describe("the approval chain", () => {
   const fo = fs.readFileSync(path.join(__dirname, "../school/front-office.service.ts"), "utf8");
   const school = fs.readFileSync(path.join(__dirname, "../school/school.routes.ts"), "utf8");
-  it("leaves the last level to the Principal or the School Admin and passes the signed-in role", () => {
-    expect(fo).toMatch(/3: \["InstitutionAdmin", "Principal", "VicePrincipal"\]/);
+  it("leaves approval to the Principal and passes the signed-in role", () => {
+    expect(fo).toMatch(/3: \["Principal"\]/);
+    expect(fo).not.toMatch(/LEVEL_ROLES[^\n]*InstitutionAdmin/);
     expect(school).toMatch(/fo\.advance\(inst, uuid\(req\), req\.body, req\.user\?\.role\)/);
   });
   it("refuses a full section", () => {

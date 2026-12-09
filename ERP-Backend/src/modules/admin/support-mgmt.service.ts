@@ -208,6 +208,22 @@ async function overdueNow(): Promise<number> {
 }
 
 // ═════════════ knowledge base ═════════════
+export const AUDIENCES = ["school_admin", "staff", "parent", "applicant", "management"] as const;
+export type Audience = (typeof AUDIENCES)[number];
+
+/** Which help a signed-in person reads. Students have no portal of their own, so none. */
+export function audienceOf(role: string | undefined): Audience | null {
+  if (!role || role === "Student") return null;
+  if (role === "InstitutionAdmin" || role === "SuperAdmin") return "school_admin";
+  if (role === "Parent") return "parent";
+  if (role === "Applicant") return "applicant";
+  if (role === "GroupManagement") return "management";
+  return "staff";
+}
+
+/** The database has no "audience" column until migration 137 is applied. */
+const noAudience = (error: { code?: string; message?: string } | null) => !!error && (error.code === "42703" || error.code === "PGRST204") && /audience/.test(error.message ?? "");
+
 export const kbSchema = z.object({
   type: z.enum(["article", "faq", "tutorial"]),
   title: z.string().trim().min(3, "Enter a title.").max(255),
@@ -216,7 +232,36 @@ export const kbSchema = z.object({
   video_url: z.string().trim().url("Enter a full https:// address.").max(500).nullable().optional().or(z.literal("").transform(() => null)),
   status: z.enum(["draft", "published"]).optional(),
   sort_order: z.number().int().min(0).max(10_000).optional(),
+  audience: z.array(z.enum(AUDIENCES)).min(1, "Choose who the article is for.").optional(),
 });
+
+/** The published articles written for one audience. */
+export async function listKbFor(audience: Audience | null, query: Record<string, unknown>) {
+  if (!audience) return [];
+  const ask = (targeted: boolean) => {
+    let q = supabaseAdmin.from("kb_items").select("id, type, title, category, body, video_url, views, helpful_yes, helpful_no, published_at").eq("status", "published").order("sort_order").order("created_at", { ascending: false }).limit(300);
+    if (targeted) q = q.contains("audience", [audience]);
+    if (["article", "faq", "tutorial"].includes(String(query.type))) q = q.eq("type", String(query.type));
+    const s = safeSearch(query.search);
+    if (s) q = q.or(`title.ilike.%${s}%,body.ilike.%${s}%`);
+    return q;
+  };
+  const res = await ask(true);
+  // before the migration every article was a school administrator's
+  if (noAudience(res.error)) return audience === "school_admin" ? check(await ask(false)) : [];
+  return check(res);
+}
+
+/** Refuses an article that is not published for this audience. */
+export async function mustBeFor(audience: Audience | null, id: string) {
+  if (!audience) throw new HttpError(404, "Not found.");
+  const res = await supabaseAdmin.from("kb_items").select("id").eq("id", id).eq("status", "published").contains("audience", [audience]).maybeSingle();
+  if (noAudience(res.error)) {
+    if (audience === "school_admin") return;
+    throw new HttpError(404, "Not found.");
+  }
+  if (!check(res)) throw new HttpError(404, "Not found.");
+}
 
 export async function listKb(query: Record<string, unknown>, publishedOnly = false) {
   let q = supabaseAdmin.from("kb_items").select(publishedOnly ? "id, type, title, category, body, video_url, views, helpful_yes, helpful_no, published_at" : "*").order("sort_order").order("created_at", { ascending: false }).limit(300);
@@ -232,8 +277,14 @@ export async function saveKb(id: string | null, input: Partial<z.infer<typeof kb
   const update: Record<string, unknown> = { ...input };
   if (input.status === "published") update.published_at = new Date().toISOString();
   if (!id) update.created_by = actor.profileId ?? null;
-  const q = id ? supabaseAdmin.from("kb_items").update(update).eq("id", id) : supabaseAdmin.from("kb_items").insert(update);
-  const row = check(await q.select().maybeSingle());
+  const write = () => (id ? supabaseAdmin.from("kb_items").update(update).eq("id", id) : supabaseAdmin.from("kb_items").insert(update)).select().maybeSingle();
+  let res = await write();
+  if (noAudience(res.error)) {
+    if (input.audience?.some((a) => a !== "school_admin")) throw new HttpError(409, "Choosing other readers needs database update 137. Apply it, then save again.");
+    delete update.audience;
+    res = await write();
+  }
+  const row = check(res);
   if (!row) throw new HttpError(404, "Item not found.");
   return row;
 }

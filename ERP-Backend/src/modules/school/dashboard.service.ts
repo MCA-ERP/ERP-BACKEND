@@ -156,11 +156,13 @@ export function assertTab(tab: string | undefined, allowed: string[]) {
 // ═════════════ academic overview ═════════════
 export async function academicOverview(inst: string, yearId?: string) {
   const { years, year } = await pickYear(inst, yearId);
-  const [grades, subjects, sections, campuses] = await Promise.all([
+  const [grades, subjects, sections, campuses, profile, institution] = await Promise.all([
     supabaseAdmin.from("grades").select("id, name, code, sort_order, is_active").eq("institution_id", inst).order("sort_order"),
     supabaseAdmin.from("subjects").select("id, name, code, is_active").eq("institution_id", inst).order("name"),
     year ? supabaseAdmin.from("sections").select("id, name, grade_id, campus_id, class_teacher_id").eq("institution_id", inst).eq("academic_year_id", year.id) : Promise.resolve({ data: [] }),
     supabaseAdmin.from("campuses").select("id, name").eq("institution_id", inst),
+    supabaseAdmin.from("school_profile").select("board").eq("institution_id", inst).maybeSingle(),
+    supabaseAdmin.from("institutions").select("board").eq("id", inst).maybeSingle(),
   ]);
   const enrol = year ? await enrolments(inst, year.id) : [];
   const gradeList = (grades.data ?? []) as { id: string; name: string; is_active: boolean }[];
@@ -175,6 +177,7 @@ export async function academicOverview(inst: string, yearId?: string) {
   const students = enrol.length;
   return {
     years, year,
+    board: (profile.data as { board?: string } | null)?.board || (institution.data as { board?: string | null } | null)?.board || null,
     classes,
     stats: { classes: gradeList.length, first: gradeList[0]?.name ?? null, last: gradeList[gradeList.length - 1]?.name ?? null, sections: sectionList.length, average: sectionList.length ? Math.round(students / sectionList.length) : 0, teachers_assigned: sectionList.filter((s) => s.class_teacher_id).length },
     subjects: subjectList.map((s) => ({ id: s.id, name: s.name, code: s.code, status: s.is_active ? "Active" : "Inactive" })),
@@ -192,7 +195,7 @@ const nice = (a: string) => {
 };
 
 export async function recentActivity(inst: string, q: { tab?: string; search?: string }) {
-  let query = supabaseAdmin.from("audit_logs").select("id, actor_email, action, entity_name, new_data, ip_address, created_at").eq("institution_id", inst).order("created_at", { ascending: false }).limit(300);
+  let query = supabaseAdmin.from("audit_logs").select("id, actor_email, action, entity_name, new_data, ip_address, created_at").eq("institution_id", inst).gte("created_at", new Date(Date.now() - 7 * 86_400_000).toISOString()).order("created_at", { ascending: false }).limit(5000);
   if (q.tab === "changes") query = query.not("new_data", "is", null);
   const rows = check(await query) as { id: string; actor_email: string; action: string; entity_name: string; new_data: Record<string, unknown> | null; ip_address: string | null; created_at: string }[];
   const term = (q.search ?? "").trim().toLowerCase();

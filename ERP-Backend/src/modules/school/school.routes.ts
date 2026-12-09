@@ -63,6 +63,7 @@ import * as stg from "./settings.service";
 import * as st2 from "./settings2.service";
 import { seedSchoolDefaults } from "./defaults.service";
 import * as adm2 from "./admission-extra.service";
+import { MAX_FILE, staffDocumentLink, storeDocument } from "../applicant/applicant.service";
 import * as leaveSvc from "./leave.service";
 import { schoolChat } from "./school-assist";
 import { transcribe as transcribeAudio } from "../admin/assist.service";
@@ -165,8 +166,10 @@ schoolRouter.patch("/front-office/help-desk/categories/:name", desk, h(async (re
 schoolRouter.post("/front-office/adm-enquiries/:id/convert", desk, h(async (req, res, inst) => { res.status(201); return { item: await fo.convertEnquiry(inst, uuid(req), req.user?.profileId) }; }));
 schoolRouter.get("/front-office/admission/fee-setup", desk, h(async (_req, _res, inst) => fo.feeSetup(inst)));
 schoolRouter.put("/front-office/admission/fee-setup", desk, h(async (req, _res, inst) => fo.saveFeeSetup(inst, req.body)));
+schoolRouter.get("/front-office/admission/class-teachers", desk, h(async (_req, _res, inst) => fo.classTeachers(inst)));
+schoolRouter.get("/front-office/admission/fee-desk", desk, h(async (_req, _res, inst) => fo.admissionFeeDesk(inst)));
 schoolRouter.get("/front-office/admission/levels", desk, h(async (_req, _res, inst) => ({ items: await fo.approvalLevels(inst) })));
-schoolRouter.post("/front-office/admission/fee-collect", desk, h(async (req, res, inst) => { res.status(201); return { item: await fo.collectAdmissionFee(inst, req.body, req.user?.profileId) }; }));
+schoolRouter.post("/front-office/admission/fee-collect", desk, h(async (req, res, inst) => { res.status(201); return { item: await fo.collectAdmissionFee(inst, req.body, req.user?.profileId, true) }; }));
 schoolRouter.post("/front-office/adm-applications/:id/advance", desk, h(async (req, _res, inst) => ({ item: await fo.advance(inst, uuid(req), req.body, req.user?.role) })));
 schoolRouter.post("/front-office/adm-applications/:id/admission-number", desk, h(async (req, _res, inst) => ({ item: await fo.generateAdmissionNumber(inst, uuid(req)) })));
 schoolRouter.post("/front-office/adm-applications/:id/allocate", desk, h(async (req, _res, inst) => ({ item: await fo.allocate(inst, uuid(req), req.body) })));
@@ -181,7 +184,18 @@ schoolRouter.get("/front-office/admission/settings", desk, h(async (_req, _res, 
 schoolRouter.put("/front-office/admission/settings", desk, h(async (req, _res, inst) => adm2.saveSettings(inst, req.body)));
 schoolRouter.get("/front-office/adm-tests/:id/marks", desk, h(async (req, _res, inst) => fo.testMarks(inst, uuid(req))));
 schoolRouter.put("/front-office/adm-tests/:id/marks", desk, h(async (req, _res, inst) => fo.saveMarks(inst, uuid(req), req.body)));
-schoolRouter.patch("/front-office/:register/:id", desk, h(async (req, _res, inst) => ({ item: await fo.patch(inst, reg(req), uuid(req), req.body, req.user?.profileId) })));
+// staff attach the family's file to an application; the body is the raw PDF, JPG or PNG
+schoolRouter.post("/front-office/adm-documents/upload", desk, express.raw({ type: ["application/pdf", "image/png", "image/jpeg"], limit: MAX_FILE }), h(async (req, res, inst) => {
+  res.status(201);
+  const head = (k: string) => decodeURIComponent(String(req.headers[k] ?? "")).slice(0, 150);
+  return storeDocument(inst, z.string().uuid("Choose the application.").parse(req.headers["x-application-id"]), head("x-doc-type"), head("x-file-name"), String(req.headers["content-type"] ?? "").split(";")[0], Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0));
+}));
+schoolRouter.get("/front-office/adm-documents/:id/link", desk, h(async (req, _res, inst) => staffDocumentLink(inst, uuid(req))));
+schoolRouter.patch("/front-office/:register/:id", desk, (req, res, next) => {
+  const decides = req.params.register === "adm-applications" && ["Approved", "Rejected", "Waitlisted"].includes(String(req.body?.status ?? ""));
+  if (decides && req.user?.role !== "Principal" && req.user?.role !== "SuperAdmin") { res.status(403).json({ error: "Only the Principal can decide an admission." }); return; }
+  next();
+}, h(async (req, _res, inst) => ({ item: await fo.patch(inst, reg(req), uuid(req), req.body, req.user?.profileId) })));
 schoolRouter.get("/front-office/enquiries/:id/followups", desk, h(async (req, _res, inst) => ({ items: await fo.followups(inst, uuid(req)) })));
 schoolRouter.post("/front-office/enquiries/:id/followups", desk, h(async (req, res, inst) => { res.status(201); return { item: await fo.logFollowup(inst, uuid(req), req.body, req.user?.profileId) }; }));
 
@@ -345,7 +359,7 @@ schoolRouter.post(att + "/sync/mark", teachDesk, h((req, _res, inst) => a3.markE
 schoolRouter.get(att + "/alerts", view, h((req, _res, inst) => a3.parentAlerts(inst, dateQ(req))));
 schoolRouter.get(att + "/leaves", view, h((_req, _res, inst) => a3.listLeaves(inst)));
 schoolRouter.post(att + "/leaves/student", teachDesk, h(async (req, res, inst) => { res.status(201); return a3.addStudentLeave(inst, req.body, req.user?.profileId); }));
-schoolRouter.patch(att + "/leaves/:who/:id", adminOnly, h((req, _res, inst) => a3.decideLeave(inst, req.params.who === "staff" ? "staff" : "student", uuid(req), req.body, req.user?.profileId)));
+schoolRouter.patch(att + "/leaves/:who/:id", adminOnly, h((req, _res, inst) => a3.decideLeave(inst, req.params.who === "staff" ? "staff" : "student", uuid(req), req.body, req.user?.profileId, req.user?.role)));
 schoolRouter.get(att + "/monthly", view, h((_req, _res, inst) => a3.monthly(inst)));
 schoolRouter.get(att + "/student-wise", view, h((_req, _res, inst) => a3.studentWise(inst)));
 schoolRouter.get("/att-settings", view, h((_req, _res, inst) => tt.getAttSettings(inst)));
@@ -1122,9 +1136,7 @@ schoolRouter.get("/announcements", h((_req, _res, inst) => listSchoolAnnouncemen
 schoolRouter.post("/announcements/:id/read", h((req, _res, inst) => markAnnouncementRead(inst, uuid(req))));
 
 // Help centre: anyone signed in to the school can read it
-schoolRouter.get("/help", h(async (req, _res) => ({ items: await sm.listKb(req.query, true) })));
-schoolRouter.post("/help/:id/view", h(async (req, _res) => sm.viewKb(uuid(req))));
-schoolRouter.post("/help/:id/vote", h(async (req, _res) => sm.voteKb(uuid(req), z.object({ helpful: z.boolean() }).parse(req.body).helpful)));
+// the Help Centre's articles are at /api/v1/help, which shows each role its own
 schoolRouter.get("/support/categories", h(async () => ({ categories: await sm.activeCategories() })));
 schoolRouter.get("/features", h((_req, _res, inst) => sm.listFeatures(inst).then((items) => ({ items }))));
 schoolRouter.post("/features", manage, h(async (req, res, inst) => {

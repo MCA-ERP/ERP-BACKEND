@@ -277,14 +277,14 @@ async function loadItems(inst: string, profile: string, mods: string[], only?: K
   const jobs: Promise<void>[] = [];
 
   if (on("admissions")) jobs.push((async () => {
-    const r = check(await supabaseAdmin.from("adm_applications").select("id, code, child, class_sought, parent_name, mobile, source, applied_on, level, level_since").eq("institution_id", inst).eq("status", "Under review").eq("level", 3).order("level_since").limit(500)) as { id: string; code: string; child: string; class_sought: string; parent_name: string; mobile: string | null; source: string; applied_on: string; level_since: string }[];
+    const r = check(await supabaseAdmin.from("adm_applications").select("id, code, child, class_sought, parent_name, mobile, source, applied_on, level, level_since").eq("institution_id", inst).eq("status", "Under review").order("level_since").limit(500)) as { id: string; code: string; child: string; class_sought: string; parent_name: string; mobile: string | null; source: string; applied_on: string; level_since: string }[];
     for (const x of r) out.push({ kind: "admissions", id: x.id, title: `${x.child} · ${x.class_sought}`, sub: `${x.code} · parent ${x.parent_name}`, when: x.level_since, detail: [["Application", x.code], ["Child", x.child], ["Class sought", x.class_sought], ["Parent", x.parent_name], ["Mobile", x.mobile ?? "—"], ["Source", x.source], ["Applied on", dmy(x.applied_on)], ["Waiting since", dmy(x.level_since)]], actions: [A("approve", "Approve", "good"), A("send-back", "Send back", "plain"), A("waitlist", "Waitlist", "plain"), A("reject", "Reject", "bad")] });
   })());
 
   if (on("leave")) jobs.push((async () => {
     const [chain, mine] = await Promise.all([leaveApprovals(inst), supabaseAdmin.from("leave_requests").select("id").eq("institution_id", inst).eq("profile_id", profile).eq("status", "Pending")]);
     const own = new Set((check(mine) as { id: string }[]).map((x) => x.id));
-    for (const x of chain.items.filter((i) => !own.has(i.id) && i.level >= 3)) out.push({ kind: "leave", id: x.id, title: `${x.employee} · ${x.leave}`, sub: `${x.detail || "Staff"} · ${x.days} day${x.days === 1 ? "" : "s"} from ${dmy(x.from)}`, when: null, detail: [["Request", x.code], ["Staff member", x.employee], ["Role", x.detail || "—"], ["Leave", x.leave], ["From", dmy(x.from)], ["Days", String(x.days)], ["Route", x.route.join(" → ")], ["Waiting", x.waiting]], actions: [A("approve", "Approve", "good"), A("send_back", "Reject", "bad")] });
+    for (const x of chain.items.filter((i) => !own.has(i.id))) out.push({ kind: "leave", id: x.id, title: `${x.employee} · ${x.leave}`, sub: `${x.detail || "Staff"} · ${x.days} day${x.days === 1 ? "" : "s"} from ${dmy(x.from)}`, when: null, detail: [["Request", x.code], ["Staff member", x.employee], ["Role", x.detail || "—"], ["Leave", x.leave], ["From", dmy(x.from)], ["Days", String(x.days)], ["Route", x.route.join(" → ")], ["Waiting", x.waiting]], actions: [A("approve", "Approve", "good"), A("send_back", "Reject", "bad")] });
   })());
 
   if (on("concession")) jobs.push((async () => {

@@ -7,6 +7,7 @@ import { maintenanceState } from "../../lib/maintenance";
 import { getSetting } from "../admin/settings.service";
 import { passwordExpired } from "../../lib/password-expiry";
 import { GROUP_ROLE } from "../../lib/group-role";
+import type { SignInAddress } from "./sign-in-address";
 import { CODE_TTL_MS, MAX_ATTEMPTS, TRUST_DAYS, deliverCode, hashCode, hashToken, newCode, newDeviceToken, safeEqualHex, platformRequiresCode } from "./otp";
 
 // ─────────────────────────────────────────────
@@ -57,6 +58,8 @@ export interface RoleItem {
 export interface LoginContext {
   ip: string | null;
   userAgent: string | null;
+  /** Which portal's address the sign-in came from, when that address belongs to one. */
+  address?: SignInAddress;
 }
 
 async function logEvent(email: string, success: boolean, reason: string, ctx: LoginContext, profile?: { id: string; institution_id: string | null } | null) {
@@ -134,6 +137,14 @@ export async function loginUser(payload: LoginPayload, ctx: LoginContext = { ip:
     await supabasePublic.auth.signOut().catch(() => undefined);
     throw new HttpError(403, message);
   };
+
+  // each address takes only its own people. The answer is the same as for a wrong password, so it says nothing about the account.
+  const platformTeam = !profile || roleData.name === "SuperAdmin" || (!profile.institution_id && roleData.name !== GROUP_ROLE);
+  if (ctx.address && (ctx.address === "admin") !== platformTeam) {
+    await logEvent(email, false, "wrong_portal", ctx, profile);
+    await supabaseAdmin.auth.admin.signOut(data.session.access_token, "local").catch(() => undefined);
+    throw new HttpError(401, "Invalid email or password.");
+  }
 
   const school = profile?.institution_id && roleData.name !== "SuperAdmin" ? profile.institution_id : null;
   const [maintenance, ent] = await Promise.all([school ? maintenanceState() : null, school ? getEntitlements(school) : null]);

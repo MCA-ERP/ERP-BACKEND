@@ -72,7 +72,7 @@ export async function notifications(inst: string, profile: string): Promise<{ it
   if (away.length) { const back = away.map((a) => `${a.back_on ?? ""} ${a.back_by}`.trim()).filter(Boolean).sort().at(-1); add({ key: `hostel-away:${away.map((a) => a.id.slice(0, 8)).join(",")}`, tone: "info", mark: "L", title: `${plural(away.length, "resident")} on home leave`, note: back ? `Back by ${nice(back.slice(0, 10))} ${back.slice(11)}`.trim() : "", when: "Today", href: `${HREF.allocation}?tab=residents` }); }
   const low = mess.ratings.filter((r) => r.average !== null && r.average < 4).sort((a, b) => a.average! - b.average!)[0];
   if (low) add({ key: `hostel-rating:${low.meal}:${low.average}`, tone: "warn", mark: "M", title: `${low.meal} rated ${low.average} this week`, note: mess.comments.find((c) => c.meal === low.meal)?.comment ?? "", when: "", href: `${HREF.mess}?tab=feedback` });
-  for (const t of (check(tickets) ?? []) as { id: string; code: string; subject: string }[]) add({ key: `hd:${t.id}`, tone: "warn", mark: "?", title: `${t.code} is waiting on you`, note: t.subject, when: "", href: `${BASE}/dashboard/help-desk?tab=my-requests` });
+  for (const t of (check(tickets) ?? []) as { id: string; code: string; subject: string }[]) add({ key: `hd:${t.id}`, tone: "warn", mark: "?", title: `${t.code} is waiting on you`, note: t.subject, when: "", href: `${BASE}/help/help-desk?tab=my-requests` });
   return { items, unread: items.filter((n) => !n.read).length };
 }
 export async function markRead(inst: string, profile: string, input: unknown) {

@@ -18,6 +18,7 @@ export interface EnrollStudentInput {
   guardian_phone?: string;
   guardian_relation?: string;
   address?: string;
+  previous_school?: string;
 }
 
 /** Shape consumed by the current dashboard UI. */
@@ -286,12 +287,13 @@ export async function enrollStudent(institutionId: string, input: EnrollStudentI
     });
     if (enrollError) throw new Error(enrollError.message);
 
-    if (input.address || input.gender || input.date_of_birth) {
+    if (input.address || input.gender || input.date_of_birth || input.previous_school) {
       const { error } = await supabaseAdmin.from("student_profiles").insert({
         student_id: student.id,
         date_of_birth: input.date_of_birth || null,
         gender: input.gender || "Not Specified",
         permanent_address: input.address || null,
+        previous_school: input.previous_school || null,
       });
       if (error) throw new Error(error.message);
     }

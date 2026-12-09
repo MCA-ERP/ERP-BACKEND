@@ -2,6 +2,9 @@ import { Request, Response } from "express";
 import { loginUser, logoutUser, getUserProfile, listRoles, verifyLoginCode } from "./auth.service";
 import { clientIp } from "../admin/security.service";
 import { HttpError } from "../../lib/http-error";
+import { signInAddressOf } from "./sign-in-address";
+
+const signInFrom = (req: Request) => ({ ip: clientIp(req), userAgent: req.headers["user-agent"] ?? null, address: signInAddressOf(req.headers.origin) });
 
 /**
  * POST /api/v1/auth/login
@@ -16,7 +19,7 @@ export async function loginController(req: Request, res: Response): Promise<void
 
   try {
     const deviceToken = typeof req.body.deviceToken === "string" ? req.body.deviceToken : undefined;
-    const result = await loginUser({ email: String(email), password: String(password), deviceToken }, { ip: clientIp(req), userAgent: req.headers["user-agent"] ?? null });
+    const result = await loginUser({ email: String(email), password: String(password), deviceToken }, signInFrom(req));
     if ("code_required" in result) res.locals.codeSent = true; // counts towards the sign-in limit
     res.json(result);
   } catch (err: unknown) {
@@ -69,7 +72,7 @@ export async function verifyController(req: Request, res: Response): Promise<voi
     return;
   }
   try {
-    res.json(await verifyLoginCode({ email: String(email), password: String(password), challengeId: String(challenge_id), code: String(code), trustDevice: trust_device === true }, { ip: clientIp(req), userAgent: req.headers["user-agent"] ?? null }));
+    res.json(await verifyLoginCode({ email: String(email), password: String(password), challengeId: String(challenge_id), code: String(code), trustDevice: trust_device === true }, signInFrom(req)));
   } catch (err: unknown) {
     res.status(err instanceof HttpError ? err.status : 401).json({ error: err instanceof Error ? err.message : "Verification failed" });
   }
