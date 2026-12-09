@@ -99,7 +99,10 @@ async function pickExam(inst: string, examId?: string) {
   const ex = check(await supabaseAdmin.from("exams").select("id, name, ends_on, exam_types:exam_type_id(max_marks)").eq("institution_id", inst).order("ends_on", { ascending: false }).limit(30)) as unknown as { id: string; name: string; exam_types: { max_marks: number } | { max_marks: number }[] | null }[];
   const list = ex.map((e) => ({ id: e.id, name: e.name, max: one(e.exam_types)?.max_marks ?? 100 }));
   if (examId) return { list, exam: list.find((e) => e.id === examId) ?? null };
-  for (const e of list) { const c = await supabaseAdmin.from("exam_marks").select("id", { count: "exact", head: true }).eq("institution_id", inst).eq("exam_id", e.id).not("marks", "is", null); if ((c.count ?? 0) > 0) return { list, exam: e }; }
+  // every exam is checked at the same time instead of one after another
+  const counts = await Promise.all(list.map((e) => supabaseAdmin.from("exam_marks").select("id", { count: "exact", head: true }).eq("institution_id", inst).eq("exam_id", e.id).not("marks", "is", null)));
+  const first = list.find((_, n) => (counts[n].count ?? 0) > 0);
+  if (first) return { list, exam: first };
   return { list, exam: null };
 }
 type Mark = { student_id: string; subject_id: string; marks: number };
