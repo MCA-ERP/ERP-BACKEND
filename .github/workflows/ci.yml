@@ -67,6 +67,9 @@ jobs:
           cache: npm
           cache-dependency-path: ERP-Backend/package-lock.json
       - run: npm ci
+      # Supabase ships this schema and the search indexes (140) put pg_trgm in it; a bare Postgres does not have it.
+      - name: Create the schema Supabase provides
+        run: psql "postgresql://postgres:postgres@localhost:5432/postgres" -v ON_ERROR_STOP=1 -c "CREATE SCHEMA IF NOT EXISTS extensions"
       - name: Apply migrations
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres?sslmode=disable
