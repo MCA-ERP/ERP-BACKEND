@@ -9,6 +9,7 @@ import * as dash from "./dashboard.service";
 import * as live from "./dashboard-live.service";
 import * as fe2 from "./fees2.service";
 import * as accSvc from "../accounts/accounts.service";
+import * as admissions from "../admissions/admissions.service";
 import { SCHOOL_MENU } from "./school-portal-map";
 import { MENU_MODULES } from "../../lib/portal-modules";
 
@@ -22,7 +23,7 @@ export function menuFor(modules: string[] | null): string {
   for (const line of SCHOOL_MENU.split("\n")) { if (!line.startsWith(" ")) { const key = LABEL_KEY[line.trim()]; keep = !key || allowed(modules, key); } if (keep) out.push(line); }
   return out.join("\n");
 }
-const TOOL_NEEDS: Record<string, string> = { students: "students", staff: "hr", classes_and_subjects: "academics", fee_summary: "fees", fees_overdue: "fees", attendance_today: "attendance", admissions_summary: "admission" };
+const TOOL_NEEDS: Record<string, string> = { students: "students", staff: "hr", classes_and_subjects: "academics", fee_summary: "fees", fees_overdue: "fees", attendance_today: "attendance", admissions_summary: "admission", admission_applications: "admission" };
 
 /**
  * The assistant inside the School Admin portal. Every tool reads only the signed-in school's own records (the school id
@@ -43,6 +44,7 @@ const TOOLS = [
   { name: "fees_overdue", description: "Students whose fees are overdue, with class, parent, mobile, amount due and days overdue. Use for who has not paid.", parameters: { type: "object", properties: { ...filters.properties } } },
   { name: "attendance_today", description: "Student attendance marked today and the trend this year.", parameters: { type: "object", properties: {} } },
   { name: "admissions_summary", description: "Admissions: enquiries, applications, approved and rejected counts.", parameters: { type: "object", properties: {} } },
+  { name: "admission_applications", description: "The list of admission applications with child, class sought, parent, the step each is at and status. status: pending (not yet admitted or rejected; the default), admitted, rejected or all. Use whenever someone asks to see, list or export applications.", parameters: { type: "object", properties: { ...filters.properties, status: { type: "string", enum: ["pending", "admitted", "rejected", "all"] } } } },
   { name: "portal_guide", description: "Every page of the portal with its address. Call it to explain where something is or to find an address for open_page_link.", parameters: { type: "object", properties: {} } },
   { name: "open_page_link", description: "Offer a button that opens a portal page, using an address from portal_guide.", parameters: { type: "object", properties: { href: { type: "string" }, label: { type: "string" }, go: { type: "boolean", description: "true when the person asked to open or go to the page now (in any language); false when they only asked where it is" } }, required: ["href", "label"] } },
 ] as const;
@@ -55,7 +57,7 @@ const LEADERS = ["SuperAdmin", "InstitutionAdmin", "Chairman", "Principal", "Vic
 /** Tools with money, staff contact details or the audit trail: only these roles. Tools not listed are for any staff who may open the assistant. */
 const TOOL_ROLES: Record<string, string[]> = {
   fee_summary: [...LEADERS, "Accountant", "Registrar"], fees_overdue: [...LEADERS, "Accountant", "Registrar"],
-  staff: [...LEADERS, "HR"], recent_activity: LEADERS, admissions_summary: [...LEADERS, "AdmissionsHead", "Registrar", "Receptionist"],
+  staff: [...LEADERS, "HR"], recent_activity: LEADERS, admissions_summary: [...LEADERS, "AdmissionsHead", "Registrar", "Receptionist"], admission_applications: [...LEADERS, "AdmissionsHead", "Registrar", "Receptionist"],
 };
 export const mayUseTool = (role: string, tool: string) => !TOOL_ROLES[tool] || TOOL_ROLES[tool].includes(role);
 
@@ -114,6 +116,15 @@ async function runTool(inst: string, name: string, input: Record<string, unknown
     }
     if (name === "attendance_today") { const a = await live.attendance(inst); return trim({ date: a.date, today: a.day, by_section: a.sections, month_by_month: a.months, absent_three_days_or_more: a.long_absent }); }
     if (name === "admissions_summary") { const a = await live.admissions(inst, undefined, { role, modules: modules ?? ["admissions"] }); return trim({ year: a.year?.name, funnel: a.funnel, rejected: a.rejected }); }
+    if (name === "admission_applications") {
+      const want = String(input.status ?? "pending");
+      const q = String(input.search ?? "").toLowerCase();
+      const list = (await admissions.load(inst)).families.filter((f) => f.kind === "application"
+        && (want === "all" || (want === "admitted" ? f.status === "Admitted" : want === "rejected" ? f.status === "Rejected" : !["Admitted", "Rejected", "Lost"].includes(f.status)))
+        && (!q || `${f.child} ${f.parent_name} ${f.code} ${f.class_sought}`.toLowerCase().includes(q)));
+      if (input.export === true && list.length) actions.push(exportOf(String(input.export_label ?? "Export applications"), "admission-applications", ["Application", "Child", "Class", "Parent", "Step", "Status"], list.map((f) => [f.code, f.child, f.class_sought, f.parent_name, f.step_label, f.status])));
+      return trim({ matches: list.length, applications: list.slice(0, 60).map((f) => ({ code: f.code, child: f.child, class: f.class_sought, parent: f.parent_name, step: f.step_label, status: f.status })) });
+    }
     if (name === "portal_guide") return menuFor(modules);
     if (name === "open_page_link") {
       const href = String(input.href ?? "");

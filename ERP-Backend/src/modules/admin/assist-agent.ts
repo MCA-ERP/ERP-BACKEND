@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "../../../db/client";
 import type { AssistAction } from "./assist-actions";
+import { accuracyRules, linkPages, splitFollowUps } from "./assist-extras";
 import { PORTAL_MENU } from "./portal-map";
 
 /** Read-only access for the assistant. Each table belongs to an area of the portal; a person only reaches the areas they can open. */
@@ -248,8 +249,25 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
   }
 }
 
+type AgentOptions = Parameters<typeof converse>[0];
+
+/** One question for any portal: the accuracy rules go in, page links and next questions come out. */
+export async function runAgent(opts: AgentOptions): Promise<{ text: string; actions: AssistAction[] }> {
+  const out = await converse({ ...opts, system: `${opts.system}
+
+${accuracyRules()}` });
+  const { text, next } = splitFollowUps(out.text);
+  if (text.includes("**")) {
+    // the pages this person may open, as their own portal lists them
+    const guide = opts.run ? await opts.run("portal_guide", {}, []).catch(() => "") : PORTAL_MENU;
+    linkPages(text, guide, out.actions);
+  }
+  for (const label of next) out.actions.push({ kind: "ask", label });
+  return { text, actions: out.actions };
+}
+
 /** Lets the model look things up (read-only) until it has an answer. Works with Groq or Anthropic. */
-export async function runAgent(opts: { provider: "groq" | "anthropic"; model: string; system: string; messages: Msg[]; user: Caller; tools?: readonly { name: string; description: string; parameters: unknown }[]; run?: (name: string, input: Record<string, unknown>, actions: AssistAction[]) => Promise<string> }): Promise<{ text: string; actions: AssistAction[] }> {
+async function converse(opts: { provider: "groq" | "anthropic"; model: string; system: string; messages: Msg[]; user: Caller; tools?: readonly { name: string; description: string; parameters: unknown }[]; run?: (name: string, input: Record<string, unknown>, actions: AssistAction[]) => Promise<string> }): Promise<{ text: string; actions: AssistAction[] }> {
   const actions: AssistAction[] = [];
   const tools = opts.tools ?? TOOLS;
   const run = opts.run ?? ((n: string, i: Record<string, unknown>, a: AssistAction[]) => runTool(n, i, opts.user, a));
@@ -258,11 +276,18 @@ export async function runAgent(opts: { provider: "groq" | "anthropic"; model: st
   try {
     if (opts.provider === "groq") {
       const history: any[] = [{ role: "system", content: opts.system }, ...opts.messages]; // eslint-disable-line @typescript-eslint/no-explicit-any
-      for (let round = 0; round < 7; round++) {
-        const body = await post("https://api.groq.com/openai/v1/chat/completions", { authorization: `Bearer ${process.env.GROQ_API_KEY}` }, {
-          model: opts.model, max_tokens: 1400, temperature: 0.2, ...(opts.model.includes("gpt-oss") ? { reasoning_effort: "low" } : {}),
-          messages: history, tools: tools.map((t) => ({ type: "function", function: t })), tool_choice: "auto",
-        }, controller.signal);
+      // it thinks harder than before; if the key's per-minute limit cannot take that, it answers the lighter way instead
+      let effort: "medium" | "low" = "medium";
+      const think = () => post("https://api.groq.com/openai/v1/chat/completions", { authorization: `Bearer ${process.env.GROQ_API_KEY}` }, {
+        model: opts.model, max_tokens: effort === "medium" ? 2400 : 1400, temperature: 0.1, ...(opts.model.includes("gpt-oss") ? { reasoning_effort: effort } : {}),
+        messages: history, tools: tools.map((t) => ({ type: "function", function: t })), tool_choice: "auto",
+      }, controller.signal);
+      for (let round = 0; round < 8; round++) {
+        const body = await think().catch((err: { status?: number }) => {
+          if (effort === "low" || (err.status !== 429 && err.status !== 413)) throw err;
+          effort = "low";
+          return think();
+        });
         const msg = body.choices?.[0]?.message ?? {};
         const calls = (msg.tool_calls ?? []) as { id: string; function: { name: string; arguments: string } }[];
         if (!calls.length) return { text: String(msg.content ?? "").trim(), actions };
@@ -276,9 +301,9 @@ export async function runAgent(opts: { provider: "groq" | "anthropic"; model: st
       return { text: "That took more steps than I can do in one go. Try asking for something narrower.", actions };
     }
     const history: any[] = opts.messages.map((m) => ({ role: m.role, content: m.content })); // eslint-disable-line @typescript-eslint/no-explicit-any
-    for (let round = 0; round < 7; round++) {
+    for (let round = 0; round < 8; round++) {
       const body = await post("https://api.anthropic.com/v1/messages", { "x-api-key": process.env.ANTHROPIC_API_KEY as string, "anthropic-version": "2023-06-01" }, {
-        model: opts.model, max_tokens: 1400, system: opts.system, messages: history, tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })),
+        model: opts.model, max_tokens: 2400, system: opts.system, messages: history, tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })),
       }, controller.signal);
       const blocks = (body.content ?? []) as { type: string; text?: string; id?: string; name?: string; input?: Record<string, unknown> }[];
       const calls: Call[] = blocks.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id as string, name: b.name as string, input: b.input ?? {} }));
