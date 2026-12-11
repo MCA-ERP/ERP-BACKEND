@@ -83,14 +83,16 @@ async function activeYesterday(now = Date.now()) {
     await supabaseAdmin.from("login_events").select("user_profile_id").eq("success", true).eq("reason", "ok").gte("created_at", istStart(yesterday)).lt("created_at", istEnd(yesterday)).not("user_profile_id", "is", null).limit(100_000)
   ) as { user_profile_id: string }[];
   const ids = [...new Set(ev.map((e) => e.user_profile_id))];
-  const out = { Admins: 0, Teachers: 0, Parents: 0, Students: 0 };
+  const out = { Admins: 0, "Teaching staff": 0, "Non-teaching staff": 0, Parents: 0, Students: 0 };
   for (let i = 0; i < ids.length; i += 500) {
-    const rows = check(await supabaseAdmin.from("user_profiles").select("id, institution_id, roles:role_id(name)").in("id", ids.slice(i, i + 500))) as unknown as { roles: { name: string } | null }[];
+    const rows = check(await supabaseAdmin.from("user_profiles").select("id, institution_id, roles:role_id(name)").in("id", ids.slice(i, i + 500))) as unknown as { institution_id: string | null; roles: { name: string } | null }[];
     for (const r of rows) {
       const n = r.roles?.name ?? "";
-      if (["Faculty", "ClassTeacher", "HOD"].includes(n)) out.Teachers++;
+      if (["Faculty", "ClassTeacher", "HOD"].includes(n)) out["Teaching staff"]++;
       else if (n === "Parent") out.Parents++;
       else if (n === "Student") out.Students++;
+      else if (n === "Applicant") continue; // someone applying for a place, not part of the school
+      else if (r.institution_id && !["InstitutionAdmin", "Principal", "VicePrincipal", "Chairman"].includes(n)) out["Non-teaching staff"]++;
       else out.Admins++;
     }
   }

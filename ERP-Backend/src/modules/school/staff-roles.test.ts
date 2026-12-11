@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fs from "fs";
 import path from "path";
-import { HR_MAY_CREATE, mayCreate, mayManage } from "./staff-roles";
+import { HR_MAY_CREATE, mayCreate, mayManage, mayChangeRole } from "./staff-roles";
 
 const ROLES = ["InstitutionAdmin", "Chairman", "Principal", "VicePrincipal", "HR", "Accountant", "JuniorAccountant", "Student", "Parent", "Applicant", ...HR_MAY_CREATE];
 const can = (actor: string, role: string) => mayCreate(actor, role, ROLES);
@@ -66,4 +66,16 @@ describe("who may turn a staff account on or off", () => {
     expect(body.indexOf("mayManage(")).toBeLessThan(body.indexOf(".update("));
     expect(fs.readFileSync(path.join(__dirname, "school.routes.ts"), "utf8")).toContain("req.user?.profileId, req.user?.role)");
   });
+});
+
+describe("changing a login role", () => {
+  const school = ["InstitutionAdmin", "Principal", "Accountant", "Faculty", "ClassTeacher"];
+  it("lets the School Admin move anyone between roles", () => expect(mayChangeRole("InstitutionAdmin", "Faculty", "Principal", school)).toBe(true));
+  it("lets HR move a teacher to class teacher", () => expect(mayChangeRole("HR", "Faculty", "ClassTeacher", school)).toBe(true));
+  it("stops HR promoting or demoting a senior or finance login", () => {
+    expect(mayChangeRole("HR", "Faculty", "Principal", school)).toBe(false);
+    expect(mayChangeRole("HR", "Principal", "Faculty", school)).toBe(false);
+    expect(mayChangeRole("HR", "Accountant", "Faculty", school)).toBe(false);
+  });
+  it("stops the Principal touching the School Admin", () => expect(mayChangeRole("Principal", "InstitutionAdmin", "Faculty", school)).toBe(false));
 });

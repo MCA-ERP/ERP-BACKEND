@@ -7,6 +7,7 @@ import * as svc from "./admin.service";
 import * as schools from "./schools.service";
 import * as modules from "./modules.service";
 import * as mgmt from "./school-mgmt.service";
+import * as bulk from "./school-bulk.service";
 import * as modsvc from "./module-config.service";
 import { applicationSchema } from "./school-mgmt.service";
 import { actorName } from "../../lib/actor";
@@ -63,7 +64,7 @@ const schoolBase = z.object({
   contact_phone: nullableStr(50),
   address: nullableStr(500),
   website: nullableStr(255),
-  gst_number: z.string().trim().toUpperCase().regex(/^[0-9A-Z]{15}$/, "A GSTIN has 15 letters and digits.").optional().nullable().or(z.literal("").transform(() => null)),
+  gst_number: z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, "A GSTIN has 15 characters, like 36ABCDE1234F1Z5.").optional().nullable().or(z.literal("").transform(() => null)),
   medium_of_instruction: nullableStr(50),
   classes_offered: nullableStr(100),
   student_estimate: z.number().int().min(0).max(200000).optional().nullable(),
@@ -88,6 +89,7 @@ const schoolCreate = schoolBase.extend({
       first_name: z.string().trim().min(1, "Administrator first name is required.").max(100),
       last_name: z.string().trim().min(1, "Administrator last name is required.").max(100),
       email: z.string().trim().email("Enter a valid administrator email."),
+      phone: z.string().trim().max(30).optional(),
       password: z.string().min(8, "Administrator password must be at least 8 characters.").max(72),
     })
     .optional(),
@@ -212,7 +214,7 @@ const profilePatch = z
     affiliation_number: nullableStr(80),
     registration_number: nullableStr(80),
     website: nullableStr(255),
-    gst_number: z.string().trim().toUpperCase().regex(/^[0-9A-Z]{15}$/, "A GSTIN has 15 letters and digits.").nullable().or(z.literal("").transform(() => null)),
+    gst_number: z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, "A GSTIN has 15 characters, like 36ABCDE1234F1Z5.").nullable().or(z.literal("").transform(() => null)),
     address: nullableStr(500),
     city: nullableStr(100),
     state: nullableStr(100),
@@ -235,6 +237,10 @@ const profilePatch = z
   })
   .partial()
   .strict();
+adminRouter.put("/schools/:id/favicon", h(async (req, res) => {
+  const { favicon } = z.object({ favicon: z.string().regex(/^data:image\/png;base64,[A-Za-z0-9+/=]+$/, "Use a PNG image.").max(60_000, "Keep the favicon under 40 KB.").nullable() }).strict().parse(req.body);
+  res.json(await mgmt.setFavicon(id(req), favicon, await actorName(req)));
+}));
 adminRouter.get("/schools/:id/profile", h(async (req, res) => res.json(await mgmt.getProfile(id(req)))));
 adminRouter.patch("/schools/:id/profile", h(async (req, res) => res.json(await mgmt.updateProfile(id(req), profilePatch.parse(req.body), await actorName(req)))));
 adminRouter.post(
@@ -318,6 +324,11 @@ adminRouter.post(
   h(async (req, res) => res.json(await mgmt.assignPrimaryAdmin(id(req), z.object({ admin_id: z.string().uuid() }).parse(req.body).admin_id, await actorName(req))))
 );
 adminRouter.get("/schools/:id/admin-access", h(async (req, res) => res.json(await mgmt.getAdminAccess(id(req)))));
+
+// ── bulk uploads into a school the platform team picks ──
+adminRouter.get("/schools/:id/class-setup", h(async (req, res) => res.json(await bulk.classSetup(id(req)))));
+adminRouter.post("/schools/:id/bulk-students", h(async (req, res) => res.status(201).json(await bulk.addStudents(id(req), req.body, req.user?.profileId))));
+adminRouter.post("/schools/:id/bulk-staff", h(async (req, res) => res.json(await bulk.addStaff(id(req), req.body))));
 
 // ── status actions, approval, readiness ──
 adminRouter.post(

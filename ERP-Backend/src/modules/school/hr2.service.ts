@@ -38,10 +38,20 @@ export async function addDepartment(inst: string, input: unknown) {
   if (i.campus_id && !check(await supabaseAdmin.from("campuses").select("id").eq("id", i.campus_id).eq("institution_id", inst).maybeSingle())) throw new HttpError(404, "Campus not found.");
   return check(await supabaseAdmin.from("hr_departments").insert({ institution_id: inst, name: i.name, head_id: i.head_id ?? null, campus_id: i.campus_id ?? null }).select("id").single());
 }
+/** Everywhere a department is kept by its name, so a rename carries over. */
+const NAMED_BY_DEPARTMENT = ["hr_staff", "hr_openings", "hr_vacancies", "hr_sanctioned", "fee_budgets", "inv_requests"] as const;
 export async function setDepartment(inst: string, id: string, input: unknown) {
-  const { status } = z.object({ status: z.enum(["Active", "Inactive"]) }).strict().parse(input);
-  const r = check(await supabaseAdmin.from("hr_departments").update({ status }).eq("id", id).eq("institution_id", inst).select("id")) as unknown[];
-  if (!r.length) throw new HttpError(404, "Not found."); return { ok: true };
+  const i = z.object({ status: z.enum(["Active", "Inactive"]).optional(), name: z.string().trim().min(2, "Enter the department.").max(60).optional() }).strict().refine((x) => x.status || x.name, "Nothing to change.").parse(input);
+  const all = check(await supabaseAdmin.from("hr_departments").select("id, name").eq("institution_id", inst)) as { id: string; name: string }[];
+  const was = all.find((d) => d.id === id);
+  if (!was) throw new HttpError(404, "Not found.");
+  if (i.name && i.name !== was.name) {
+    if (all.some((d) => d.id !== id && d.name.toLowerCase() === i.name!.toLowerCase())) throw new HttpError(409, "That department exists.");
+    // the department itself goes last, so a rename that stops part way can simply be saved again
+    for (const table of NAMED_BY_DEPARTMENT) check(await supabaseAdmin.from(table).update({ department: i.name }).eq("institution_id", inst).eq("department", was.name));
+  }
+  check(await supabaseAdmin.from("hr_departments").update(i).eq("id", id).eq("institution_id", inst).select("id"));
+  return { ok: true };
 }
 export async function departmentsFromStaff(inst: string) {
   const [have, st] = await Promise.all([supabaseAdmin.from("hr_departments").select("name").eq("institution_id", inst), directory(inst)]);
@@ -119,15 +129,19 @@ export async function bulkImport(inst: string, input: unknown, actorRole: string
   const [em, co] = await Promise.all([supabaseAdmin.from("user_profiles").select("email").limit(100000), supabaseAdmin.from("hr_staff").select("emp_code").eq("institution_id", inst)]);
   const emails = new Set((check(em) as { email: string }[]).map((x) => x.email.toLowerCase())); const codes = new Set((check(co) as { emp_code: string }[]).map((x) => x.emp_code));
   const own = await schoolRoleNames(inst);
+  // a mobile number belongs to one staff member of the school
+  const tail = (m: unknown) => String(m ?? "").replace(/\D/g, "").slice(-10);
+  const mobiles = new Set((check(await supabaseAdmin.from("hr_staff").select("mobile").eq("institution_id", inst)) as { mobile: string | null }[]).map((x) => tail(x.mobile)).filter(Boolean));
   const out: { row: number; name: string; ok: boolean; error?: string; emp_code?: string; email?: string; temporary_password?: string }[] = [];
   for (const [n, r] of rows.entries()) {
     const parsed = empInput.safeParse({ name: r.name, email: r.email, mobile: r.mobile || undefined, department: r.department || undefined, designation: r.designation || undefined, staff_type: typeFor(r.designation ?? ""), joined_on: r.joined_on || null, emp_code: r.emp_code || undefined });
     const fail = (error: string) => out.push({ row: n + 2, name: r.name, ok: false, error });
     if (!parsed.success) { fail(parsed.error.issues[0]?.message ?? "Invalid row."); continue; }
     const i = parsed.data;
-    if (emails.has(i.email)) { fail("That email already has an account."); continue; }
-    if (i.emp_code && codes.has(i.emp_code)) { fail("That staff ID is used."); continue; }
-    emails.add(i.email); if (i.emp_code) codes.add(i.emp_code);
+    if (emails.has(i.email)) { fail("Email: that email already has an account."); continue; }
+    if (i.emp_code && codes.has(i.emp_code)) { fail("Staff ID: that staff ID is used."); continue; }
+    if (i.mobile && tail(i.mobile).length >= 10 && mobiles.has(tail(i.mobile))) { fail("Mobile: that number belongs to another staff member."); continue; }
+    emails.add(i.email); if (i.emp_code) codes.add(i.emp_code); if (i.mobile && tail(i.mobile).length >= 10) mobiles.add(tail(i.mobile));
     const role = roleFor(i.staff_type, i.designation ?? "");
     if (!mayCreate(actorRole, role, own)) { fail(`Ask the School Admin to create this login (role: ${role}).`); continue; }
     if (dry) { out.push({ row: n + 2, name: i.name, ok: true, emp_code: i.emp_code, email: i.email }); continue; }
@@ -161,7 +175,7 @@ export async function saveProfile(inst: string, id: string, input: unknown) {
   await own(inst, id); await directory(inst);
   if (i.name) { const [f, ...r] = i.name.split(/\s+/); check(await supabaseAdmin.from("user_profiles").update({ first_name: f, last_name: r.join(" ") || "-" }).eq("id", id).eq("institution_id", inst).select("id")); }
   const digits = (i.aadhaar ?? "").replace(/\D/g, "");
-  if (i.aadhaar !== undefined && digits && digits.length !== 12) throw new HttpError(400, "Aadhaar has 12 digits.");
+  if (i.aadhaar !== undefined && i.aadhaar.trim() && !/^\d{4}[\s-]?\d{4}[\s-]?\d{4}$/.test(i.aadhaar.trim()) && !/^X{4} X{4} \d{4}$/.test(i.aadhaar.trim())) throw new HttpError(400, "Aadhaar has 12 digits.");
   const row: Record<string, unknown> = {};
   for (const k of ["gender", "date_of_birth", "blood_group", "marital_status"] as const) if (i[k] !== undefined) row[k] = i[k];
   if (i.pan !== undefined && !i.pan.includes("•")) row.pan = i.pan || null; if (i.mobile !== undefined) row.mobile = i.mobile || null; if (i.address !== undefined) row.address = i.address || null; if (i.emergency_contact !== undefined && !i.emergency_contact.includes("•")) row.emergency_contact = i.emergency_contact || null; // a masked number sent back is left as it was

@@ -582,6 +582,7 @@ schoolRouter.get(fee + "/claim-rules", finDesk, h((_req, _res, inst) => fe4.clai
 schoolRouter.get("/hr/directory", hrDesk, h((_req, _res, inst) => hr.directory(inst)));
 schoolRouter.post("/hr/staff/:id/state", hrDesk, notSenior(byParam), h(async (req, _res, inst) => hr.setStaffState(inst, uuid(req), req.body, await actorName(req), req.user?.role)));
 schoolRouter.patch("/hr/staff/:id", hrDesk, notSenior(byParam), h((req, _res, inst) => hr.updateStaff(inst, uuid(req), req.body)));
+schoolRouter.patch("/hr/staff/:id/role", hrDesk, notSenior(byParam), h((req, _res, inst) => hr.changeRole(inst, uuid(req), req.body, req.user?.profileId, req.user?.role ?? "")));
 schoolRouter.get("/hr/flow", hrDesk, h((_req, _res, inst) => hr2.flow(inst)));
 schoolRouter.get("/hr/departments", hrDesk, h((_req, _res, inst) => hr2.departments(inst)));
 schoolRouter.post("/hr/departments", hrDesk, h(async (req, res, inst) => { res.status(201); return hr2.addDepartment(inst, req.body); }));

@@ -43,7 +43,7 @@ export async function vendors(inst: string) {
 }
 
 export async function addVendor(inst: string, profile: string, input: unknown) {
-  const i = z.object({ name: z.string().trim().min(2, "Enter the vendor's name.").max(120), supplies: z.string().trim().max(120).optional(), category_id: z.string().uuid().nullable().optional(), gstin: z.string().trim().toUpperCase().regex(/^[0-9A-Z]{15}$/, "A GSTIN has 15 letters and digits.").optional().or(z.literal("")) }).strict().parse(input);
+  const i = z.object({ name: z.string().trim().min(2, "Enter the vendor's name.").max(120), supplies: z.string().trim().max(120).optional(), category_id: z.string().uuid().nullable().optional(), gstin: z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, "A GSTIN has 15 letters and digits.").optional().or(z.literal("")) }).strict().parse(input);
   if (i.category_id) { const c = check(await supabaseAdmin.from("fee_expense_categories").select("id").eq("id", i.category_id).eq("institution_id", inst).maybeSingle()); if (!c) throw new HttpError(400, "Choose one of the expense heads."); }
   const dup = check(await supabaseAdmin.from("fee_vendors").select("id").eq("institution_id", inst).ilike("name", i.name).limit(1)) as unknown[];
   if (dup.length) throw new HttpError(409, "That vendor is already in the list.");

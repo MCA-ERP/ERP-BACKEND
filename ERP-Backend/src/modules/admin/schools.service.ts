@@ -194,7 +194,7 @@ export interface SchoolInput {
   /** A plan made for this school only, instead of one of the listed plans. */
   custom_plan?: { name: string; price_per_student_paise: number; student_limit: number | null; module_codes: string[] };
   /** Optional first administrator for the school. */
-  admin?: { first_name: string; last_name: string; email: string; password: string };
+  admin?: { first_name: string; last_name: string; email: string; phone?: string; password: string };
 }
 
 /** The first of NAR, NAR2, NAR3 … that no school uses yet. */
@@ -206,6 +206,12 @@ async function freeCode(base: string): Promise<string> {
 }
 
 export async function createSchool(input: SchoolInput, actorProfileId?: string) {
+  // the same school is not registered twice: same UDISE+ code, or same name and branch; and its admin email is not in use
+  const dupe = async (column: string, value: string) => (check(await supabaseAdmin.from("institutions").select("id, name").eq(column, value).is("deleted_at", null).limit(1)) as { name: string }[])[0];
+  const input_ = input as unknown as { udise_code?: string | null; branch?: string | null };
+  if (input_.udise_code) { const d = await dupe("udise_code", input_.udise_code); if (d) throw new HttpError(409, `UDISE code: ${d.name} is already registered with this UDISE+ code.`); }
+  { let q = supabaseAdmin.from("institutions").select("id").ilike("name", input.name.trim()).is("deleted_at", null); q = input_.branch ? q.ilike("branch", input_.branch.trim()) : q.is("branch", null); if ((check(await q.limit(1)) as unknown[]).length) throw new HttpError(409, "School name: a school with this name and branch is already registered."); }
+  if (input.admin?.email) { const e = check(await supabaseAdmin.from("user_profiles").select("id").ilike("email", input.admin.email.trim()).limit(1)) as unknown[]; if (e.length) throw new HttpError(409, "Admin email: that email already has an account."); }
   let code = (input.code || input.name.replace(/[^a-zA-Z]/g, "").substring(0, 3)).toUpperCase();
   if (code.length < 2) throw new HttpError(400, "School code must be at least 2 characters.");
   if (!input.code) code = await freeCode(code); // branches of one school start with the same letters

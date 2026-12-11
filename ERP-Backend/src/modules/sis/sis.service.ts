@@ -222,6 +222,17 @@ export async function enrollStudent(institutionId: string, input: EnrollStudentI
 
   const grade = await findGrade(institutionId, input.grade);
 
+  // the same child is not enrolled twice: same name, date of birth and guardian phone as a student already here
+  if (input.date_of_birth) {
+    const { data: same } = await supabaseAdmin.from("students").select("id, registration_no, first_name, last_name").eq("institution_id", institutionId).eq("date_of_birth", input.date_of_birth).ilike("first_name", input.first_name.trim()).ilike("last_name", input.last_name.trim()).is("deleted_at", null);
+    const phone = input.guardian_phone?.replace(/\D/g, "").slice(-10) ?? "";
+    for (const twin of same ?? []) {
+      if (!phone) throw new HttpError(409, `Duplicate: ${twin.first_name} ${twin.last_name} with this date of birth is already enrolled (${twin.registration_no}).`);
+      const { data: links } = await supabaseAdmin.from("student_guardians").select("guardians:guardian_id(phone)").eq("student_id", twin.id);
+      if ((links ?? []).some((l) => String((l as unknown as { guardians: { phone: string | null } | null }).guardians?.phone ?? "").replace(/\D/g, "").slice(-10) === phone)) throw new HttpError(409, `Duplicate: ${twin.first_name} ${twin.last_name} with this date of birth and guardian phone is already enrolled (${twin.registration_no}).`);
+    }
+  }
+
   let sectionId: string | null = null;
   let campusId: string | null = null;
   let sectionCount = 0;

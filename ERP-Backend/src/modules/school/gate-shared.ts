@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
+import { schoolCache } from "../../lib/school-cache";
 
 /** What the School Admin's visitor module, the Visitor & Security portal and the other portals share about the gate. */
 export const gateToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -13,7 +14,9 @@ export function soft<T>(res: { data: unknown; error: { code?: string; message: s
 
 /** An emergency alert or drill raised at the gate that has not had its all clear (the last day's only). */
 export interface OpenAlert { id: string; atype: string; area: string; message: string; drill: boolean; tell: string; raised_at: string }
-export async function openAlerts(inst: string, audience: "staff" | "transport" = "staff"): Promise<OpenAlert[]> {
+const alertCache = schoolCache<OpenAlert[]>(["gate"], 10_000);
+export const openAlerts = (inst: string, audience: "staff" | "transport" = "staff"): Promise<OpenAlert[]> => alertCache.get(`${inst}:${audience}`, () => readAlerts(inst, audience));
+async function readAlerts(inst: string, audience: "staff" | "transport"): Promise<OpenAlert[]> {
   const since = new Date(Date.now() - 86400000).toISOString();
   const rows = soft<OpenAlert>(await supabaseAdmin.from("gate_alerts").select("id, atype, area, message, drill, tell, raised_at").eq("institution_id", inst).is("cleared_at", null).gte("raised_at", since).order("raised_at", { ascending: false }).limit(10));
   return rows.filter((a) => a.tell.split(",").includes("staff") || (audience === "transport" && a.tell.split(",").includes("transport")));

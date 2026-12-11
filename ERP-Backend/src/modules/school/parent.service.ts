@@ -49,6 +49,14 @@ export async function addParent(inst: string, body: unknown) {
   const i = addSchema.parse(body);
   const st = check(await supabaseAdmin.from("students").select("id").eq("id", i.student_id).eq("institution_id", inst).maybeSingle());
   if (!st) throw new HttpError(404, "Student not found.");
+  // the same parent is not added twice to one child: same mobile or same email as a parent already linked
+  const linked = check(await supabaseAdmin.from("student_guardians").select("guardians:guardian_id(full_name, phone, email)").eq("student_id", i.student_id)) as unknown as { guardians: { full_name: string; phone: string | null; email: string | null } | null }[];
+  const tail = (p: string | null | undefined) => String(p ?? "").replace(/\D/g, "").slice(-10);
+  for (const l of linked) {
+    const o = l.guardians; if (!o) continue;
+    if (tail(o.phone) && tail(o.phone) === tail(i.phone)) throw new HttpError(409, `Duplicate: ${o.full_name} already has this mobile number for this student.`);
+    if (i.email && o.email && o.email.toLowerCase() === String(i.email).toLowerCase()) throw new HttpError(409, `Duplicate: ${o.full_name} already has this email for this student.`);
+  }
   const g = check(await supabaseAdmin.from("guardians").insert({ institution_id: inst, full_name: i.full_name, phone: i.phone, email: blank(i.email), occupation: blank(i.occupation), address: blank(i.address), login_status: i.create_login ? "Active" : "None" }).select("id").single()) as { id: string };
   const has = check(await supabaseAdmin.from("student_guardians").select("guardian_id").eq("student_id", i.student_id)) as unknown[];
   check(await supabaseAdmin.from("student_guardians").insert({ student_id: i.student_id, guardian_id: g.id, relation: i.relation, is_primary_contact: !has.length }).select("student_id"));
