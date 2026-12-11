@@ -89,7 +89,7 @@ export async function seatMatrix(inst: string) {
 
 /** Called when the last approval level approves: creates the seat offer with its deadline. */
 export async function createOffer(inst: string, applicationId: string) {
-  const a = check(await supabaseAdmin.from("adm_applications").select("details").eq("id", applicationId).maybeSingle()) as { details: Record<string, string> | null } | null;
+  const a = check(await supabaseAdmin.from("adm_applications").select("details").eq("id", applicationId).eq("institution_id", inst).maybeSingle()) as { details: Record<string, string> | null } | null;
   const s = check(await supabaseAdmin.from("adm_fee_settings").select("pay_within_days").eq("institution_id", inst).maybeSingle()) as { pay_within_days: number } | null;
   const by = new Date(Date.now() + (s?.pay_within_days ?? 7) * 86_400_000).toISOString().slice(0, 10);
   check(await supabaseAdmin.from("adm_offers").upsert({ institution_id: inst, application_id: applicationId, category: a?.details?.category || "General", accept_by: by, status: "Offered" }, { onConflict: "application_id" }).select("id"));

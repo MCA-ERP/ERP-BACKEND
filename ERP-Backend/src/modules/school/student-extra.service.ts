@@ -73,7 +73,7 @@ export async function setRecordStatus(inst: string, id: string, body: unknown, r
   // completing a transfer moves the student
   if (status === "Completed" && rec.status !== "Completed" && rec.to_ref) {
     if (rec.kind === "transfer_within") {
-      const sec = check(await supabaseAdmin.from("sections").select("id, grade_id, academic_year_id").eq("id", rec.to_ref).maybeSingle()) as { id: string; grade_id: string; academic_year_id: string } | null;
+      const sec = check(await supabaseAdmin.from("sections").select("id, grade_id, academic_year_id").eq("id", rec.to_ref).eq("institution_id", inst).maybeSingle()) as { id: string; grade_id: string; academic_year_id: string } | null;
       if (sec) check(await supabaseAdmin.from("student_enrollments").update({ grade_id: sec.grade_id, section_id: sec.id, roll_no: null }).eq("student_id", rec.student_id).eq("academic_year_id", sec.academic_year_id).select("id"));
     } else if (rec.kind === "transfer_campus") {
       check(await supabaseAdmin.from("students").update({ campus_id: rec.to_ref }).eq("id", rec.student_id).eq("institution_id", inst).select("id"));
