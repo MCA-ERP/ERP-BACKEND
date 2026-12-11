@@ -18,6 +18,12 @@ export function mayCreate(actor: string, role: string, schoolRoles: readonly str
   return false;
 }
 
+/** Changing an existing login's role needs the right to create both what it is now and what it becomes,
+ *  so HR and the Vice Principal can neither promote anyone to a senior role nor demote anyone from one. */
+export function mayChangeRole(actor: string, from: string, to: string, schoolRoles: readonly string[]): boolean {
+  return mayCreate(actor, from, schoolRoles) && mayCreate(actor, to, schoolRoles);
+}
+
 /** Staff accounts the Vice Principal may turn on or off. */
 const VP_MAY_MANAGE = [...HR_MAY_CREATE, "HOD", "Driver", "CanteenOperator"];
 

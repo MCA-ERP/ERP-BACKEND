@@ -8,6 +8,7 @@ import { directory } from "../school/hr.service";
 import { alertsFor } from "../health/health-rules";
 import { APPLICATION, LEAVE_REQUEST, addDays, bedRefusal, need133, nice, parseApplication, sexOf, today } from "./hostel-rules";
 import { dues } from "../school/fees.service";
+import { schoolCache } from "../../lib/school-cache";
 import { decide as decideLeave } from "./leave.service";
 import { studentName, SUBJECT, tellHostel, type Sender } from "./hostel-notify";
 
@@ -23,8 +24,14 @@ type Kid = Awaited<ReturnType<typeof roster>>["items"][number];
 export const enrolledKid = (k: Kid) => k.status === "Enrolled" || k.enrol_status === "Enrolled";
 
 /** The hostel records with the school's roster, and where each bed and resident is. */
-export async function world(inst: string) {
+// The hostel's records read as one picture. Everyone of the school who asks within a few seconds shares it, and it is dropped
+// the moment a hostel record or a student changes, so it is read-only.
+const worlds = schoolCache<Awaited<ReturnType<typeof build>>>(["hostel", "roster"], 15_000);
+export async function world(inst: string): Promise<Awaited<ReturnType<typeof build>>> {
   await need133();
+  return worlds.get(inst, () => build(inst));
+}
+async function build(inst: string) {
   const [s, ro] = await Promise.all([ho.load(inst), roster(inst)]);
   const kids = new Map(ro.items.map((k) => [k.id, k]));
   const hostels = new Map(s.hostels.map((h) => [h.id, h]));

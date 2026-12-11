@@ -6,6 +6,8 @@ import { openAlerts, alertTitle } from "../school/gate-shared";
 import { raiseTicket } from "../teacher/teacher.service";
 import * as ho from "../school/hostel.service";
 import { groupMessages, type Message } from "../health/health.service";
+import { schoolCache } from "../../lib/school-cache";
+import { need133 } from "./hostel-rules";
 import { addDays, hostelRules, isOverdue, nice, nowHm, raisedAt, today } from "./hostel-rules";
 import { SUBJECT } from "./hostel-notify";
 import { applications, bedCounts, parentRequests, roomChanges, world } from "./rooms.service";
@@ -44,21 +46,15 @@ export async function dashboard(inst: string, mods: string[]) {
 
 // ═════════════ notifications and the bell ═════════════
 export interface Note { key: string; tone: "bad" | "warn" | "info"; mark: string; title: string; note: string; when: string; href: string; read: boolean }
-export async function notifications(inst: string, profile: string): Promise<{ items: Note[]; unread: number }> {
-  const [w, tickets, reads, alerts, comps, out, mess] = await Promise.all([
-    world(inst),
-    supabaseAdmin.from("hd_tickets").select("id, code, subject").eq("institution_id", inst).eq("created_by", profile).eq("status", "Waiting on you").limit(20),
-    supabaseAdmin.from("staff_notification_reads").select("key").eq("profile_id", profile).limit(5000),
-    openAlerts(inst),
-    allComplaints(inst),
-    openOutings(inst),
-    feedback(inst),
-  ]);
+type Item = Omit<Note, "read">;
+/** What the school's hostel needs attention for: the same for everyone who signs in, so it is shared for a short time. */
+const attention = schoolCache<Item[]>(["hostel", "roster"], 20_000);
+async function schoolItems(inst: string): Promise<Item[]> {
+  const [w, alerts, comps, out, mess] = await Promise.all([world(inst), openAlerts(inst), allComplaints(inst), openOutings(inst), feedback(inst)]);
   const [apps, asks, changes] = await Promise.all([applications(inst, w), parentRequests(inst, w), roomChanges(inst, w)]);
   const on = today(); const at = nowHm();
-  const R = new Set(((check(reads) ?? []) as { key: string }[]).map((r) => r.key));
-  const items: Note[] = [];
-  const add = (n: Omit<Note, "read">) => { const key = n.key.slice(0, 120); items.push({ ...n, key, read: R.has(key) }); };
+  const items: Item[] = [];
+  const add = (n: Item) => items.push({ ...n, key: n.key.slice(0, 120) });
   const day = (d: string) => (d.slice(0, 10) === on ? "Today" : d.slice(0, 10) === addDays(on, -1) ? "Yesterday" : nice(d));
   const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" });
   for (const a of alerts) add({ key: `alert:${a.id}`, tone: "bad", mark: "!", title: alertTitle(a), note: a.message, when: "Today", href: `${HREF.dashboard}?tab=notifications` });
@@ -72,7 +68,17 @@ export async function notifications(inst: string, profile: string): Promise<{ it
   if (away.length) { const back = away.map((a) => `${a.back_on ?? ""} ${a.back_by}`.trim()).filter(Boolean).sort().at(-1); add({ key: `hostel-away:${away.map((a) => a.id.slice(0, 8)).join(",")}`, tone: "info", mark: "L", title: `${plural(away.length, "resident")} on home leave`, note: back ? `Back by ${nice(back.slice(0, 10))} ${back.slice(11)}`.trim() : "", when: "Today", href: `${HREF.allocation}?tab=residents` }); }
   const low = mess.ratings.filter((r) => r.average !== null && r.average < 4).sort((a, b) => a.average! - b.average!)[0];
   if (low) add({ key: `hostel-rating:${low.meal}:${low.average}`, tone: "warn", mark: "M", title: `${low.meal} rated ${low.average} this week`, note: mess.comments.find((c) => c.meal === low.meal)?.comment ?? "", when: "", href: `${HREF.mess}?tab=feedback` });
-  for (const t of (check(tickets) ?? []) as { id: string; code: string; subject: string }[]) add({ key: `hd:${t.id}`, tone: "warn", mark: "?", title: `${t.code} is waiting on you`, note: t.subject, when: "", href: `${BASE}/help/help-desk?tab=my-requests` });
+  return items;
+}
+export async function notifications(inst: string, profile: string): Promise<{ items: Note[]; unread: number }> {
+  const [base, tickets, reads] = await Promise.all([
+    attention.get(inst, () => schoolItems(inst)),
+    supabaseAdmin.from("hd_tickets").select("id, code, subject").eq("institution_id", inst).eq("created_by", profile).eq("status", "Waiting on you").limit(20),
+    supabaseAdmin.from("staff_notification_reads").select("key").eq("profile_id", profile).limit(5000),
+  ]);
+  const R = new Set(((check(reads) ?? []) as { key: string }[]).map((r) => r.key));
+  const items: Note[] = base.map((n) => ({ ...n, read: R.has(n.key) }));
+  for (const t of (check(tickets) ?? []) as { id: string; code: string; subject: string }[]) { const key = `hd:${t.id}`; items.push({ key, tone: "warn", mark: "?", title: `${t.code} is waiting on you`, note: t.subject, when: "", href: `${BASE}/dashboard/help-desk?tab=my-requests`, read: R.has(key) }); }
   return { items, unread: items.filter((n) => !n.read).length };
 }
 export async function markRead(inst: string, profile: string, input: unknown) {
@@ -82,15 +88,16 @@ export async function markRead(inst: string, profile: string, input: unknown) {
   return { ok: true };
 }
 export async function me(inst: string, profile: string) {
-  const [who, n, comps] = await Promise.all([
+  await need133();
+  const [who, n, open] = await Promise.all([
     supabaseAdmin.from("user_profiles").select("designation").eq("id", profile).eq("institution_id", inst).maybeSingle(),
     notifications(inst, profile),
-    allComplaints(inst),
+    supabaseAdmin.from("hostel_complaints").select("id", { count: "exact", head: true }).eq("institution_id", inst).eq("status", "Open"),
   ]);
   return {
     line: (check(who) as { designation: string | null } | null)?.designation || "Hostel Warden",
     // the sidebar count: complaints not yet assigned to anyone
-    badges: { complaints: comps.filter((c) => c.status === "Open").length, unread: n.unread },
+    badges: { complaints: open.count ?? 0, unread: n.unread },
   };
 }
 

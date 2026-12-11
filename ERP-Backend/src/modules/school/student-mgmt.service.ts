@@ -3,6 +3,7 @@ import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
 import { privateLink } from "../../lib/private-files";
+import { schoolCache } from "../../lib/school-cache";
 
 /** Student management for one school: profiles, parents, documents, ID cards, class placement and promotion. */
 const one = <T>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
@@ -35,12 +36,19 @@ const row = (e: EnrolRow) => {
   return { id: s.id, enrolment_id: e.id, name: `${s.first_name} ${s.last_name}`.trim(), registration_no: s.registration_no, class_name: g?.name ?? "", class_label: g ? `${g.name}${sec ? ` ${sec.name}` : ""}` : "", sort: g?.sort_order ?? 0, grade_id: e.grade_id, section_id: e.section_id, section: sec?.name ?? "", roll_no: e.roll_no ?? "", enrol_status: e.status, status: s.status, gender: s.gender ?? "" };
 };
 
-/** Everyone enrolled this year, for the pickers and lists. */
-export async function roster(inst: string) {
-  const y = await currentYear(inst);
-  if (!y) return { year: null, items: [] };
-  const items = (await enrolments(inst, y.id)).filter((e) => one(e.students) && !one(e.students)!.deleted_at).map(row).sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
-  return { year: y, items };
+type RosterRow = ReturnType<typeof row>;
+export interface Roster { year: Year | null; items: readonly RosterRow[] }
+// the list is shared by everyone of the school for a few seconds (and dropped when a student or class changes), so it
+// is read-only
+const rosters = schoolCache<Roster>(["roster"], 15_000);
+/** Everyone enrolled this year, for the pickers and lists. Callers share it: do not change it. */
+export function roster(inst: string): Promise<Roster> {
+  return rosters.get(inst, async () => {
+    const y = await currentYear(inst);
+    if (!y) return { year: null, items: [] };
+    const items = (await enrolments(inst, y.id)).filter((e) => one(e.students) && !one(e.students)!.deleted_at).map(row).sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
+    return { year: y, items };
+  });
 }
 
 // ═════════════ one student ═════════════

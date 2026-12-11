@@ -30,9 +30,11 @@ authRouter.get("/brand", authGuard, async (req, res) => {
     supabaseAdmin.from("institutions").select("name, primary_color, logo_url").eq("id", inst).maybeSingle(),
     supabaseAdmin.from("school_profile").select("logo").eq("institution_id", inst).maybeSingle(),
   ]) : [{ data: null }, { data: null }];
+  // asked on its own: before the favicon column exists this fails, and the rest of the brand must still arrive
+  const fav = inst ? await supabaseAdmin.from("school_profile").select("favicon").eq("institution_id", inst).maybeSingle() : { data: null, error: null };
   const s = school.data as { name: string; primary_color: string | null; logo_url: string | null } | null;
   // the logo the school uploaded itself wins over the one on the platform's record
-  res.json({ name: s?.name ?? null, primary_color: s?.primary_color ?? null, logo: (own.data as { logo: string | null } | null)?.logo ?? s?.logo_url ?? null });
+  res.json({ name: s?.name ?? null, primary_color: s?.primary_color ?? null, logo: (own.data as { logo: string | null } | null)?.logo ?? s?.logo_url ?? null, favicon: fav.error ? null : (fav.data as { favicon: string | null } | null)?.favicon ?? null });
 });
 
 // GET  /api/v1/auth/roles   — List all ERP roles (protected)

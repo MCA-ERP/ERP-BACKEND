@@ -4,6 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { invalidate } from "./cache-bus";
+import { TABLE_TAG } from "./school-cache";
 
 const eq = (url: URL, column: string) => {
   const v = url.searchParams.get(column);
@@ -15,6 +16,8 @@ export function noticeWrite(method: string, address: string, headers?: unknown):
   const url = new URL(address);
   const rest = url.pathname.match(/\/rest\/v1\/([^/]+)$/)?.[1];
   // one row when the change names it, every cached profile otherwise
+  // a short-lived copy of a school's records is dropped on every server
+  if (rest && Object.hasOwn(TABLE_TAG, rest)) invalidate("school-data", TABLE_TAG[rest]);
   if (rest === "user_profiles") invalidate("profile", eq(url, "id") ?? eq(url, "auth_user_id"));
   else if (rest === "roles") invalidate("profile");
   const admin = url.pathname.match(/\/auth\/v1\/admin\/users\/([^/]+)/)?.[1];

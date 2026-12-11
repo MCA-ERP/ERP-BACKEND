@@ -4,6 +4,8 @@ import { supabaseAdmin } from "../../../db/client";
 import { check } from "../../lib/db";
 import { HttpError } from "../../lib/http-error";
 import { isSeniorRole } from "./protected-staff";
+import { mayChangeRole } from "./staff-roles";
+import { clearPermissionCache } from "../../lib/permissions";
 
 /** HR: the staff directory of one school. */
 const one = <T>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
@@ -29,7 +31,7 @@ export async function directory(inst: string) {
   const list = await profiles(inst); await ensure(inst, list);
   const rows = check(await supabaseAdmin.from("hr_staff").select("profile_id, emp_code, department, staff_type, mobile, joined_on").eq("institution_id", inst).limit(5000)) as { profile_id: string; emp_code: string; department: string; staff_type: string; mobile: string | null; joined_on: string | null }[];
   const H = new Map(rows.map((x) => [x.profile_id, x]));
-  const items = list.map((p) => { const h = H.get(p.id)!; return { id: p.id, emp_code: h.emp_code, first_name: p.first_name, last_name: p.last_name, name: `${p.first_name} ${p.last_name}`.trim(), email: p.email, department: h.department, designation: p.designation || one(p.roles)?.display_name || "", role: one(p.roles)?.display_name ?? "", senior: isSeniorRole(one(p.roles)?.name ?? ""), type: h.staff_type, mobile: h.mobile ?? "", joined_on: h.joined_on, status: p.status === "Active" || p.status === "active" ? "Active" : p.status }; }).sort((a, b) => a.emp_code.localeCompare(b.emp_code, undefined, { numeric: true }));
+  const items = list.map((p) => { const h = H.get(p.id)!; return { id: p.id, emp_code: h.emp_code, first_name: p.first_name, last_name: p.last_name, name: `${p.first_name} ${p.last_name}`.trim(), email: p.email, department: h.department, designation: p.designation || one(p.roles)?.display_name || "", role: one(p.roles)?.display_name ?? "", role_name: one(p.roles)?.name ?? "", senior: isSeniorRole(one(p.roles)?.name ?? ""), type: h.staff_type, mobile: h.mobile ?? "", joined_on: h.joined_on, status: p.status === "Active" || p.status === "active" ? "Active" : p.status }; }).sort((a, b) => a.emp_code.localeCompare(b.emp_code, undefined, { numeric: true }));
   const ms = today().slice(0, 7) + "-01";
   const att = check(await supabaseAdmin.from("staff_attendance").select("id", { count: "exact", head: true }).eq("institution_id", inst).gte("att_date", ms)) as unknown;
   void att;
@@ -44,6 +46,24 @@ export async function setStaffState(inst: string, id: string, input: unknown, ac
   if (!person) throw new HttpError(404, "Staff member not found.");
   if (isSeniorRole(one(person.roles)?.name ?? "") && actorRole !== "InstitutionAdmin") throw new HttpError(403, "Only the School Admin can turn this account off or on.");
   return setAccountState(id, state, actor, actorRole);
+}
+
+/** Gives a staff member's login a different role, such as Teacher to Class Teacher. */
+export async function changeRole(inst: string, id: string, input: unknown, actorId: string | undefined, actorRole: string) {
+  const { role } = z.object({ role: z.string().trim().min(2).max(50) }).strict().parse(input);
+  if (id === actorId) throw new HttpError(409, "You can't change your own role.");
+  const person = (await profiles(inst)).find((p) => p.id === id);
+  if (!person) throw new HttpError(404, "Staff member not found.");
+  const from = one(person.roles)?.name ?? "";
+  if (from === role) return { ok: true };
+  const all = check(await supabaseAdmin.from("roles").select("id, name, institution_id").eq("scope", "school")) as { id: string; name: string; institution_id: string | null }[];
+  const own = all.filter((r) => r.institution_id === null || r.institution_id === inst);
+  const to = own.find((r) => r.name === role);
+  if (!to || !mayChangeRole(actorRole, from, role, own.map((r) => r.name))) throw new HttpError(403, "You can't make this change of role. Ask the School Admin.");
+  check(await supabaseAdmin.from("user_profiles").update({ role_id: to.id, updated_at: new Date().toISOString() }).eq("id", id).eq("institution_id", inst).select("id"));
+  clearPermissionCache();
+  await supabaseAdmin.from("audit_logs").insert({ actor_id: actorId ?? null, action: "CHANGE_ROLE", entity_name: "user", entity_id: id, institution_id: inst });
+  return { ok: true };
 }
 
 export async function updateStaff(inst: string, id: string, input: unknown) {

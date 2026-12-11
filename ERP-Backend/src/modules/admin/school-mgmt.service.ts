@@ -107,7 +107,17 @@ export async function updateProfile(id: string, patch: Record<string, unknown>, 
 export async function getProfile(id: string) {
   const row = await requireSchool(id);
   const contacts = check(await supabaseAdmin.from("school_contacts").select("*").eq("institution_id", id).order("created_at"));
-  return { profile: Object.fromEntries([...PROFILE_FIELDS, "code", "status"].map((k) => [k, row[k] ?? null])), contacts };
+  // the favicon lives with the school's own profile; a database without it yet simply has none
+  const fav = await supabaseAdmin.from("school_profile").select("favicon").eq("institution_id", id).maybeSingle();
+  return { profile: { ...Object.fromEntries([...PROFILE_FIELDS, "code", "status"].map((k) => [k, row[k] ?? null])), favicon: fav.error ? null : (fav.data as { favicon: string | null } | null)?.favicon ?? null }, contacts };
+}
+
+/** A square PNG of 64 px or less, kept as a small data address like the school's own logo. */
+export async function setFavicon(id: string, favicon: string | null, actor: Actor) {
+  await requireSchool(id);
+  check(await supabaseAdmin.from("school_profile").upsert({ institution_id: id, favicon, updated_at: new Date().toISOString() }).select("institution_id"));
+  await logEvent(id, "favicon", favicon ? "Favicon uploaded" : "Favicon removed", actor);
+  return { ok: true };
 }
 
 export async function addContact(id: string, input: { role: string; name: string; email?: string | null; phone?: string | null }, actor: Actor) {
