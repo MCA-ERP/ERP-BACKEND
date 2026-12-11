@@ -1,6 +1,9 @@
 import fetch, { Headers, Request as FetchRequest, Response as FetchResponse } from "cross-fetch";
 import cluster from "node:cluster";
 import { telemetry } from "./lib/telemetry";
+import { accessLog, installStructuredLogging } from "./lib/log";
+
+installStructuredLogging();
 
 if (typeof (globalThis as any).fetch === "undefined") {
   (globalThis as any).fetch = fetch;
@@ -54,6 +57,7 @@ const PORT = process.env.PORT || 5000;
 // Behind a reverse proxy you control, trust one hop so client addresses (rate limits, IP allowlist) are real.
 if (process.env.TRUST_PROXY === "true") app.set("trust proxy", 1);
 app.disable("x-powered-by");
+app.use(accessLog);
 // Production safety checks: refuse to start with settings that would expose the API.
 if (process.env.NODE_ENV === "production") {
   const problems: string[] = [];

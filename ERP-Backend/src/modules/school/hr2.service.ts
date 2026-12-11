@@ -124,10 +124,20 @@ export async function addEmployee(inst: string, input: unknown, actorRole: strin
   if (i.emp_code && (check(await supabaseAdmin.from("hr_staff").select("profile_id").eq("institution_id", inst).eq("emp_code", i.emp_code)) as unknown[]).length) throw new HttpError(409, "That staff ID is used.");
   return makeEmployee(inst, i, actorRole);
 }
+/** Which of these addresses already have a login. Asks only about the ones uploaded, so a big platform does not slow an upload down. */
+async function existingEmails(list: string[]): Promise<string[]> {
+  const want = [...new Set(list.map((e) => e.trim().toLowerCase()).filter(Boolean))];
+  const found: string[] = [];
+  for (let k = 0; k < want.length; k += 200) {
+    const part = check(await supabaseAdmin.from("user_profiles").select("email").in("email", want.slice(k, k + 200))) as { email: string }[];
+    for (const x of part) found.push(x.email.toLowerCase());
+  }
+  return found;
+}
 export async function bulkImport(inst: string, input: unknown, actorRole: string) {
   const { rows, dry } = z.object({ dry: z.boolean(), rows: z.array(z.object({ name: z.string().max(120), emp_code: z.string().max(20).optional(), designation: z.string().max(100).optional(), department: z.string().max(60).optional(), joined_on: z.string().max(10).optional(), mobile: z.string().max(30).optional(), email: z.string().max(200) }).strict()).min(1, "The file has no rows.").max(500) }).strict().parse(input);
-  const [em, co] = await Promise.all([supabaseAdmin.from("user_profiles").select("email").limit(100000), supabaseAdmin.from("hr_staff").select("emp_code").eq("institution_id", inst)]);
-  const emails = new Set((check(em) as { email: string }[]).map((x) => x.email.toLowerCase())); const codes = new Set((check(co) as { emp_code: string }[]).map((x) => x.emp_code));
+  const [em, co] = await Promise.all([existingEmails(rows.map((r) => String(r.email ?? ""))), supabaseAdmin.from("hr_staff").select("emp_code").eq("institution_id", inst)]);
+  const emails = new Set(em); const codes = new Set((check(co) as { emp_code: string }[]).map((x) => x.emp_code));
   const own = await schoolRoleNames(inst);
   // a mobile number belongs to one staff member of the school
   const tail = (m: unknown) => String(m ?? "").replace(/\D/g, "").slice(-10);
